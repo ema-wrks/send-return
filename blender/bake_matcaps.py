@@ -1,0 +1,172 @@
+# Bakes the Send/Return material atlas: eight real Cycles materials, each an orthographic sphere (a matcap),
+# lit by its own studio rig, packed 4x2 into atlas.jpg.
+#   run:  Blender -b -P bake_matcaps.py
+# Tiles (row 0 on top): chrome-dark, slime, water, sand / glitter-flake, plate, chrome-light, satin-silver
+import bpy, os, math
+import numpy as np
+
+OUT = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()   # tiles + atlas.jpg land next to this script
+QUICK = bool(os.environ.get('QUICK'))
+TILE = 128 if QUICK else 256
+SS = 2
+SAMPLES = 24 if QUICK else 96
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.engine = 'CYCLES'
+try:
+    sc.cycles.device = 'CPU'
+except Exception:
+    pass
+sc.cycles.samples = SAMPLES
+sc.cycles.use_denoising = True
+sc.render.resolution_x = sc.render.resolution_y = TILE * SS
+sc.render.resolution_percentage = 100
+sc.render.image_settings.file_format = 'PNG'
+sc.render.image_settings.color_mode = 'RGB'
+sc.view_settings.view_transform = 'Standard'
+sc.view_settings.look = 'None'
+
+w = bpy.data.worlds.new('W'); sc.world = w; w.use_nodes = True
+
+def set_world(stops):
+    """Vertical sky from a ColorRamp on the world direction's Z. stops: [(z, (r,g,b))]; the first stop is the ground
+    (z<0 clamps to it), so give it a hair of separation from the horizon stop to get a hard horizon."""
+    nt = w.node_tree; nt.nodes.clear()
+    o = nt.nodes.new('ShaderNodeOutputWorld'); bgn = nt.nodes.new('ShaderNodeBackground'); tc = nt.nodes.new('ShaderNodeTexCoord')
+    sp = nt.nodes.new('ShaderNodeSeparateXYZ'); r = nt.nodes.new('ShaderNodeValToRGB')
+    nt.links.new(tc.outputs['Generated'], sp.inputs[0]); nt.links.new(sp.outputs['Z'], r.inputs['Fac'])
+    nt.links.new(r.outputs['Color'], bgn.inputs['Color']); nt.links.new(bgn.outputs[0], o.inputs[0])
+    r.color_ramp.interpolation = 'LINEAR'
+    while len(r.color_ramp.elements) < len(stops): r.color_ramp.elements.new(0.5)
+    for el, (z, c) in zip(r.color_ramp.elements, stops):
+        el.position = z; el.color = (c[0], c[1], c[2], 1)
+
+WORLDS = {
+    'A': [(0.0, (0.012, 0.013, 0.016)), (0.001, (0.012, 0.013, 0.016))],
+    # dark cinematic: black ground, a white-hot horizon line, a fast fall to a near-black zenith
+    'B': [(0.0, (0.0, 0.0, 0.0)), (0.012, (1.6, 1.6, 1.7)), (0.07, (0.12, 0.12, 0.13)), (1.0, (0.012, 0.012, 0.014))],
+    # pale studio: dark floor, bright horizon, light-grey sky
+    'C': [(0.0, (0.02, 0.02, 0.022)), (0.012, (1.1, 1.1, 1.12)), (0.25, (0.7, 0.7, 0.72)), (1.0, (0.4, 0.4, 0.42))],
+}
+
+cam_d = bpy.data.cameras.new('C'); cam_d.type = 'ORTHO'; cam_d.ortho_scale = 2.0
+cam = bpy.data.objects.new('C', cam_d); sc.collection.objects.link(cam)
+cam.location = (0, -8, 0); cam.rotation_euler = (math.radians(90), 0, 0); sc.camera = cam
+
+tgt = bpy.data.objects.new('T', None); sc.collection.objects.link(tgt)
+RIGS = {}
+
+def aim(o, axis='TRACK_NEGATIVE_Z'):
+    c = o.constraints.new('TRACK_TO'); c.target = tgt; c.track_axis = axis; c.up_axis = 'UP_Y'
+
+def softbox(rig, name, loc, size, energy, color=(1, 1, 1), shape='RECTANGLE', camera_visible=True):
+    ld = bpy.data.lights.new(name, 'AREA'); ld.shape = shape
+    ld.size = size[0]
+    if shape == 'RECTANGLE': ld.size_y = size[1]
+    ld.energy = energy; ld.color = color
+    o = bpy.data.objects.new(name, ld); sc.collection.objects.link(o); o.location = loc
+    aim(o)
+    o.visible_camera = camera_visible
+    RIGS.setdefault(rig, []).append(o)
+    return o
+
+black = bpy.data.materials.new('flag'); black.use_nodes = True
+pb = next(n for n in black.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+pb.inputs['Base Color'].default_value = (0, 0, 0, 1); pb.inputs['Roughness'].default_value = 1.0
+def flag(rig, name, loc, size):
+    bpy.ops.mesh.primitive_plane_add(size=1, location=loc)
+    o = bpy.context.active_object; o.name = name; o.scale = (size[0], size[1], 1)
+    o.data.materials.append(black); aim(o, 'TRACK_Z'); o.visible_camera = False
+    RIGS.setdefault(rig, []).append(o); return o
+
+# rig A: the soft studio used by the diffuse / dielectric materials
+softbox('A', 'key',   (-3.6, -3.2, 3.4), (3.2, 3.2), 900, (1.0, 0.97, 0.94))
+softbox('A', 'strip', ( 4.2, -1.6, 0.8), (0.7, 4.0), 700, (0.88, 0.94, 1.0))
+softbox('A', 'top',   ( 0.0, -0.6, 5.2), (5.0, 2.2), 260)
+softbox('A', 'rim',   ( 0.5,  3.4,-1.8), (4.0, 0.9), 240, (1.0, 0.92, 0.85))
+softbox('A', 'wall_b',( 0.0,  6.0, 1.5), (9.0, 5.0),  70, (0.85, 0.9, 1.0))
+softbox('A', 'wall_l',(-6.0,  0.5, 0.5), (6.0, 6.0),  45, (1.0, 0.95, 0.9))
+softbox('A', 'wall_r',( 6.0,  0.5,-1.0), (6.0, 6.0),  35, (0.9, 0.95, 1.0))
+softbox('A', 'front', ( 0.0, -7.0, 0.8), (9.0, 6.0),  55, (0.95, 0.97, 1.0), camera_visible=False)
+softbox('A', 'fill',  (-4.2, -3.8,-2.6), (3.0, 3.0), 120, (0.9, 0.95, 1.0))
+
+# rig B: dark cinematic chrome — black voids, hard white strips
+softbox('B', 'strip_v', (-3.2, -2.2, 0.3), (0.55, 7.0), 2400)
+softbox('B', 'strip_h', ( 0.3, -2.4, 3.3), (6.0, 0.55), 2400)
+softbox('B', 'ball',    ( 3.3, -3.2, 2.4), (2.4, 2.4), 1500, shape='SQUARE')
+softbox('B', 'strip_r', ( 3.6, -0.8,-1.6), (0.4, 4.0), 1300, (0.9, 0.95, 1.0))
+softbox('B', 'rim_b',   ( 0.0,  3.5,-1.0), (6.0, 0.6),  900)
+softbox('B', 'dim',     ( 0.0, -7.0, 0.0), (6.0, 4.0),   14, camera_visible=False)
+
+# rig C: light-grey studio broken up by black flags — pale chrome with black pockets
+softbox('C', 'wall_b', ( 0.0,  6.0, 1.0), (10., 7.0), 160)
+softbox('C', 'top',    ( 0.0, -1.0, 5.2), (7.0, 5.0), 230)
+softbox('C', 'wall_l', (-6.0,  0.0, 0.5), (7.0, 7.0),  95)
+softbox('C', 'wall_r', ( 6.0,  0.0,-0.5), (7.0, 7.0),  95)
+softbox('C', 'front',  ( 0.0, -7.0, 0.5), (10., 7.0), 120, camera_visible=False)
+flag('C', 'f1', (-2.6, -1.8, 1.0), (1.3, 3.0))
+flag('C', 'f2', ( 2.5, -2.4,-0.4), (1.0, 3.4))
+flag('C', 'f3', ( 0.6, -1.2, 3.0), (3.2, 0.9))
+flag('C', 'f4', (-0.8,  2.8,-2.2), (3.0, 1.0))
+
+def show_rig(name):
+    set_world(WORLDS[name])
+    for r, objs in RIGS.items():
+        for o in objs:
+            o.hide_render = (r != name)
+
+def setp(p, **kw):
+    for k, v in kw.items():
+        n = k.replace('_', ' ')
+        if n in p.inputs: p.inputs[n].default_value = v
+        else: print('missing input', n)
+def mat(name, **kw):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    p = next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'); setp(p, **kw); return m
+
+# name, material, rig, exposure
+TILES = [
+    ('chrome_dark',  dict(Base_Color=(0.96, 0.96, 0.98, 1), Metallic=1.0, Roughness=0.02), 'B', 0.0),
+    ('slime',   dict(Base_Color=(0.92, 0.92, 0.92, 1), Roughness=0.16, Subsurface_Weight=0.85, Subsurface_Scale=0.35,
+                     Coat_Weight=1.0, Coat_Roughness=0.025, Sheen_Weight=0.25), 'A', -2.3),
+    ('water',   dict(Base_Color=(0, 0, 0, 1), Roughness=0.02, IOR=1.333, Specular_IOR_Level=0.5), 'A', 0.0),
+    ('sand',    dict(Base_Color=(0.88, 0.88, 0.88, 1), Roughness=0.78, Specular_IOR_Level=0.35), 'A', -2.5),
+    ('glitter', dict(Base_Color=(1, 1, 1, 1), Metallic=1.0, Roughness=0.085), 'A', 0.0),
+    ('plate',   dict(Base_Color=(0.03, 0.03, 0.032, 1), Roughness=0.2, Coat_Weight=0.6, Coat_Roughness=0.08, Specular_IOR_Level=0.6), 'A', 0.0),
+    ('chrome_light', dict(Base_Color=(0.96, 0.96, 0.98, 1), Metallic=1.0, Roughness=0.025), 'C', -0.3),
+    ('satin',   dict(Base_Color=(0.9, 0.9, 0.92, 1), Metallic=1.0, Roughness=0.3), 'C', -0.2),
+]
+
+bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=1.0, location=(0, 0, 0))
+ball = bpy.context.active_object
+bpy.ops.object.shade_smooth()
+
+tiles = []
+for name, kw, rig, ev in TILES:
+    if QUICK and name not in ('chrome_dark', 'chrome_light', 'satin'):
+        tiles.append(np.zeros((TILE, TILE, 3), dtype=np.float32)); continue
+    show_rig(rig)
+    ball.data.materials.clear(); ball.data.materials.append(mat(name, **kw))
+    path = os.path.join(OUT, f'tile_{name}.png')
+    sc.render.filepath = path; sc.view_settings.exposure = ev
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(path, check_existing=False)
+    a = np.array(img.pixels[:], dtype=np.float32).reshape(TILE * SS, TILE * SS, 4)[:, :, :3]
+    a = a.reshape(TILE, SS, TILE, SS, 3).mean(axis=(1, 3))
+    tiles.append(a); bpy.data.images.remove(img)
+    print('baked', name, 'mean', float(a.mean()))
+
+COLS = 4
+atlas = np.zeros((TILE * 2, TILE * COLS, 4), dtype=np.float32); atlas[:, :, 3] = 1
+for t, a in enumerate(tiles):
+    col, row_from_top = t % COLS, t // COLS
+    y0 = (1 - row_from_top) * TILE
+    atlas[y0:y0 + TILE, col * TILE:(col + 1) * TILE, :3] = a
+im = bpy.data.images.new('atlas', TILE * COLS, TILE * 2, alpha=False)
+im.pixels = atlas.ravel().tolist()
+im.file_format = 'JPEG'
+sc.render.image_settings.quality = 93
+im.filepath_raw = os.path.join(OUT, 'atlas_quick.jpg' if QUICK else 'atlas.jpg')
+im.save()
+print('wrote', im.filepath_raw)

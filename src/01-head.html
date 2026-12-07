@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Send/Return</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  #cursor{position:fixed;width:8px;height:8px;border-radius:50%;background:#fff;pointer-events:none;z-index:99999;transform:translate(-50%,-50%);mix-blend-mode:difference;transition:width .25s ease,height .25s ease;opacity:0;}
+  #cursor.ready{opacity:1;} #cursor.hover{width:40px;height:40px;}
+  html { height:100%; overflow:hidden; overscroll-behavior:none; }
+  body { background:#000; color:#fff; font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; overflow:hidden; cursor:none; width:100%; height:100dvh; }
+  #gl { position:fixed; left:0; top:0; width:100%; height:100%; display:block; z-index:1; touch-action:none; box-shadow:0 0 0 1px #1a1a1a; }
+  .file-input-hidden { display:none; }
+
+  .am-exp-header { position:fixed; top:0; left:0; right:0; z-index:6; display:flex; align-items:center; justify-content:space-between; padding:18px 24px; pointer-events:none; }
+  .am-exp-nav { display:flex; align-items:center; gap:8px; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#fff; }
+  .am-exp-nav i { font-style:normal; color:#666; }
+  .am-close-btn { pointer-events:auto; width:26px; height:26px; border-radius:50%; background:none; border:1px solid #333; color:#999; cursor:pointer; font-size:13px; display:flex; align-items:center; justify-content:center; transition:color .15s,border-color .15s; }
+  .am-close-btn:hover { color:#fff; border-color:#555; }
+  .am-close-btn::before { content:'\00d7'; }
+  .footer-copy{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:14px 28px;border-top:1px solid #1a1a1a;background:#000;z-index:5;}
+  .footer-copy span{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#888;font-variant-numeric:tabular-nums;}
+
+  #drop-hint { position:fixed; inset:0; z-index:3; display:flex; align-items:center; justify-content:center; pointer-events:none; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#777; transition:opacity .4s ease; text-align:center; line-height:2; }
+  #drop-hint.hidden { opacity:0; }
+  html.drag-over #drop-hint { color:#fff; }
+  html.ui-off #panel, html.ui-off .am-exp-header, html.ui-off .footer-copy, html.ui-off #panel-open { display:none !important; }
+
+  #loader { position:fixed; inset:0; z-index:150; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#000; transition:opacity .4s ease; }
+  #loader.hidden { opacity:0; pointer-events:none; }
+  .loader-dot { width:8px; height:8px; border-radius:50%; background:#fff; animation:pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.2;transform:scale(.8)} 50%{opacity:1;transform:scale(1)} }
+  #loader-text { margin-top:16px; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:#555; }
+
+  /* Panel — same lab panel as Lattice, wider, with a pill tab row. */
+  #panel { position:fixed; z-index:10; display:flex; flex-direction:column; opacity:0; transition:opacity .3s ease; background:#050505; border:1px solid #1e1e1e; border-radius:6px; padding:20px; width:316px; max-height:calc(100vh - 120px); overflow-y:auto; scrollbar-width:thin; scrollbar-color:#222 transparent; }
+  #panel.visible { opacity:1; } #panel.dragging { transition:none; }
+  #panel-grip { display:flex; align-items:center; gap:8px; margin:-8px 0 12px; padding:9px 0 10px; border-bottom:1px solid #1a1a1a; cursor:grab; user-select:none; }
+  #panel-grip .grip-label { flex:1; font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:#666; }
+  #panel-collapse { background:none; border:none; color:#888; font-size:16px; line-height:1; cursor:pointer; padding:0 4px; }
+  #panel-collapse:hover { color:#fff; }
+  .hidden-panel { display:none !important; }
+  #panel-open { position:fixed; z-index:11; display:none; background:#050505; border:1px solid #1e1e1e; border-radius:999px; padding:9px 18px; color:#888; cursor:pointer; font-size:9px; letter-spacing:.12em; text-transform:uppercase; }
+  #panel-open.show { display:block; } #panel-open:hover { color:#fff; border-color:#555; }
+
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; }
+  .tab { background:none; border:1px solid #333; color:#777; font-family:inherit; font-size:9px; letter-spacing:.12em; text-transform:uppercase; padding:6px 11px; border-radius:999px; cursor:pointer; transition:color .15s,border-color .15s; }
+  .tab:hover { color:#fff; border-color:#555; }
+  .tab.active { color:#000; background:#fff; border-color:#fff; }
+  .tab-page { display:none; flex-direction:column; } .tab-page.active { display:flex; }
+
+  .panel-section { display:flex; flex-direction:column; gap:12px; padding-bottom:16px; border-bottom:1px solid #1a1a1a; }
+  .panel-section + .panel-section { padding-top:16px; }
+  .panel-section:last-child { border-bottom:none; padding-bottom:0; }
+  .section-title { font-size:10px; color:#666; letter-spacing:.08em; text-transform:uppercase; line-height:1; }
+  .panel-readout { font-size:10px; color:#666; letter-spacing:.06em; line-height:1.5; font-family:ui-monospace,Menlo,monospace; }
+  .panel-readout b { color:#cfcfcf; font-weight:400; }
+  .assign-hint { font-size:9px; color:#555; letter-spacing:.04em; line-height:1.4; }
+
+  .btn-row { display:flex; gap:8px; }
+  .panel-btn { flex:1; background:none; border:1px solid #333; color:#888; font-family:inherit; font-size:9px; letter-spacing:.12em; text-transform:uppercase; padding:7px 0; cursor:pointer; border-radius:999px; transition:color .15s,border-color .15s; text-indent:.12em; }
+  .panel-btn:hover:not(:disabled) { color:#fff; border-color:#555; }
+  .panel-btn:disabled { opacity:.35; cursor:default; }
+  .panel-btn.active { color:#000; background:#fff; border-color:#fff; }
+  .panel-btn.rec { color:#fff; background:#c0392b; border-color:#c0392b; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { flex:none; background:none; border:1px solid #333; color:#777; font-family:inherit; font-size:8px; letter-spacing:.1em; text-transform:uppercase; padding:5px 9px; cursor:pointer; border-radius:999px; transition:color .15s,border-color .15s; }
+  .chip:hover { color:#fff; border-color:#555; } .chip.active { color:#000; background:#fff; border-color:#fff; }
+
+  /* Sliders */
+  .ctl { display:flex; flex-direction:column; gap:6px; }
+  .ctl-head { display:flex; justify-content:space-between; align-items:baseline; }
+  .ctl-label { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:#888; }
+  .ctl-val { font-size:9px; color:#555; font-family:ui-monospace,Menlo,monospace; }
+  .ctl input[type=range], .mod-amt { -webkit-appearance:none; appearance:none; width:100%; height:2px; background:#262626; border-radius:2px; outline:none; cursor:none; }
+  .ctl input[type=range]::-webkit-slider-thumb, .mod-amt::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px; border-radius:50%; background:#fff; border:none; }
+  .ctl input[type=range]::-moz-range-thumb { width:11px; height:11px; border-radius:50%; background:#fff; border:none; }
+  select { background:#0a0a0a; border:1px solid #262626; border-radius:999px; color:#aaa; font-family:inherit; font-size:9px; letter-spacing:.08em; text-transform:uppercase; padding:5px 8px; min-width:0; cursor:none; }
+
+  /* Audio */
+  .audio-row { display:flex; align-items:center; gap:8px; }
+  .audio-name { font-size:9px; color:#777; letter-spacing:.04em; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #spectrum { width:100%; height:44px; display:block; background:#000; border:1px solid #141414; border-radius:4px; }
+  #scrub { -webkit-appearance:none; appearance:none; width:100%; height:2px; background:#262626; outline:none; }
+  #scrub::-webkit-slider-thumb { -webkit-appearance:none; width:9px; height:9px; border-radius:50%; background:#fff; }
+  .bands { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .band { display:flex; flex-direction:column; gap:4px; font-size:8px; letter-spacing:.1em; text-transform:uppercase; color:#555; }
+  .band div { height:2px; background:#1a1a1a; border-radius:2px; overflow:hidden; } .band div i { display:block; height:100%; width:0; background:#fff; }
+
+  /* Colour */
+  .am-color-grid { display:flex; flex-wrap:wrap; gap:8px; }
+  .color-swatch { width:22px; height:22px; border-radius:50%; cursor:pointer; border:1px solid rgba(255,255,255,.18); flex:none; transition:border-color .15s,transform .15s; }
+  .color-swatch:hover { border-color:rgba(255,255,255,.5); } .color-swatch.active { border-color:#fff; transform:scale(1.1); }
+  .swatch-label { font-size:8px; letter-spacing:.1em; text-transform:uppercase; color:#555; }
+  .am-color-picker { position:fixed; z-index:20; display:none; background:#0a0a0a; border:1px solid #262626; border-radius:8px; padding:12px; width:200px; }
+  .am-color-picker.open { display:block; }
+  .am-cp-sv-wrap { position:relative; width:100%; margin-bottom:10px; cursor:crosshair; }
+  .am-cp-sv-canvas { display:block; width:100%; height:140px; border-radius:4px; }
+  .am-cp-sv-cursor { position:absolute; width:10px; height:10px; border-radius:50%; border:1.5px solid #fff; box-shadow:0 0 0 1px rgba(0,0,0,.5); transform:translate(-50%,-50%); pointer-events:none; }
+  .am-cp-hue { width:100%; margin-bottom:10px; -webkit-appearance:none; appearance:none; height:10px; border-radius:999px; background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); }
+  .am-cp-hue::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px; border-radius:50%; background:#fff; border:1px solid #000; }
+  .am-cp-bottom { display:flex; align-items:center; gap:8px; }
+  .am-cp-preview { width:24px; height:24px; border-radius:4px; flex:none; border:1px solid #333; }
+  .am-cp-hex { flex:1; background:#111; border:1px solid #262626; border-radius:4px; color:#ccc; font-size:11px; font-family:monospace; padding:5px 8px; min-width:0; }
+
+  /* Return (mod matrix) */
+  .mod-row { display:grid; grid-template-columns:1fr 1fr 22px; gap:6px; align-items:center; }
+  .mod-row .mod-amt-wrap { grid-column:1 / 3; display:flex; align-items:center; gap:8px; }
+  .mod-row .mod-val { font-size:9px; color:#555; font-family:ui-monospace,Menlo,monospace; width:34px; text-align:right; }
+  .mod-x { background:none; border:1px solid #262626; color:#777; border-radius:50%; width:20px; height:20px; font-size:11px; line-height:1; cursor:pointer; }
+  .mod-x:hover { color:#fff; border-color:#555; }
+  .mod-meter { height:2px; background:#1a1a1a; grid-column:1 / 4; border-radius:2px; overflow:hidden; } .mod-meter i { display:block; height:100%; width:0; background:#e8d5a3; }
+
+.pal-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .pal-bar { display:flex; height:24px; border-radius:4px; overflow:hidden; border:1px solid #1e1e1e; cursor:pointer; transition:border-color .15s; }
+  .pal-bar:hover { border-color:#666; } .pal-bar.cur { border-color:#fff; }
+  .pal-bar i { flex:1; }
+  .pal-hist { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; }
+  .pal-hist .pal-bar { flex:none; width:58px; height:18px; }
+  .lockrow { display:flex; gap:8px; }
+  .lk { width:22px; height:10px; border-radius:999px; border:1px solid #333; background:none; cursor:pointer; padding:0; }
+  .lk:hover { border-color:#666; } .lk.on { background:#fff; border-color:#fff; }
+  .row2 { display:flex; gap:8px; align-items:center; }
+  .row2 > * { flex:1; }
+  .toast { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); z-index:200; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:#ccc; background:#050505; border:1px solid #1e1e1e; border-radius:999px; padding:8px 16px; opacity:0; transition:opacity .25s; pointer-events:none; }
+  .toast.show { opacity:1; }
+
+  @media (max-width:1024px) {
+    #panel { left:50%; right:auto; top:auto; bottom:64px; transform:translateX(-50%); width:min(316px,calc(100% - 24px)); max-height:calc(100vh - 140px); }
+    #panel-open { left:50%; right:auto; top:auto; bottom:64px; transform:translateX(-50%); }
+    #panel-grip, #panel-open { touch-action:none; }
+  }
+  @media (hover:none) { #cursor{display:none;} html,body{cursor:auto;} a,button{cursor:pointer;} }
+</style>
+</head>
+<body>
+<div id="cursor"></div>
+<div id="loader"><div class="loader-dot"></div><div id="loader-text">tuning the plate…</div></div>
+
+<header class="am-exp-header">
+  <nav class="am-exp-nav"><span>Send</span><i>/</i><span>Return</span></nav>
+  <button id="close-btn" class="am-close-btn" aria-label="Reset"></button>
+</header>
+
+<canvas id="gl"></canvas>
+<div id="drop-hint">Drop a track here<br>or use send → load track</div>
+<input type="file" id="audio-file-input" class="file-input-hidden" accept="audio/*">
+
+<div id="panel-open">controls</div>
+<div id="panel">
+  <div id="panel-grip"><span class="grip-label">send / return</span><button id="panel-collapse" aria-label="Collapse panel">&minus;</button></div>
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-tab="send">send</button>
+    <button class="tab" data-tab="generate">generate</button>
+    <button class="tab" data-tab="plate">plate</button>
+    <button class="tab" data-tab="material">material</button>
+    <button class="tab" data-tab="colour">colour</button>
+    <button class="tab" data-tab="return">return</button>
+    <button class="tab" data-tab="out">out</button>
+  </div>
+
+  <div class="tab-page active" data-page="send">
+    <div class="panel-section">
+      <div class="section-title">track</div>
+      <div class="audio-row"><span class="audio-name" id="audio-name">no track</span><span class="ctl-val" id="audio-time">0:00 / 0:00</span></div>
+      <input type="range" id="scrub" min="0" max="1000" value="0" disabled>
+      <div class="btn-row"><button class="panel-btn" id="btn-add-audio">load track</button><button class="panel-btn" id="btn-play" disabled>play</button></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-mic">live input</button><button class="panel-btn" id="btn-loop">loop</button></div>
+    </div>
+    <div class="panel-section">
+      <div class="section-title">analysis</div>
+      <canvas id="spectrum" width="560" height="88"></canvas>
+      <div class="bands" id="bands"></div>
+      <div id="send-ctls"></div>
+      <div class="panel-readout" id="send-readout"></div>
+    </div>
+  </div>
+
+  <div class="tab-page" data-page="generate"><div class="panel-section" id="gen-look"></div><div class="panel-section" id="gen-ui"></div></div>
+
+  <div class="tab-page" data-page="plate"><div id="plate-ctls"></div></div>
+  <div class="tab-page" data-page="material">
+    <div class="panel-section"><div class="section-title">material</div><div class="chips" id="mat-chips"></div></div>
+    <div class="panel-section" id="mat-ctls"></div>
+  </div>
+  <div class="tab-page" data-page="colour">
+    <div class="panel-section"><div class="section-title">palette</div><div class="am-color-grid" id="color-line"></div><div class="lockrow" id="lock-row"></div><div class="swatch-label" id="swatch-label"></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-rand-colour">random</button><button class="panel-btn" id="btn-paste-colour">paste hex list</button></div></div>
+    <div class="panel-section" id="colour-ctls"></div>
+  </div>
+  <div class="tab-page" data-page="return">
+    <div class="panel-section"><div class="section-title">routing · send → plate</div>
+      <div class="assign-hint">each row takes one audio feature and pushes one plate or look parameter. amounts can go negative.</div>
+      <div id="mod-rows" style="display:flex;flex-direction:column;gap:14px"></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-mod-add">add route</button><button class="panel-btn" id="btn-mod-clear">clear</button></div></div>
+  </div>
+  <div class="tab-page" data-page="out">
+    <div class="panel-section" id="frame-ui"></div>
+    <div class="panel-section" id="fx-ctls"></div>
+    <div class="panel-section">
+      <div class="section-title">export</div>
+      <div class="chips" id="res-chips"></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-save">save .png</button><button class="panel-btn" id="btn-rec">record video</button></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-save-all">all 4 ratios .png</button></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-look-save">save look</button><button class="panel-btn" id="btn-look-load">load look</button></div>
+      <input type="file" id="look-file-input" class="file-input-hidden" accept="application/json,.json">
+      <div class="assign-hint" id="export-hint"></div>
+    </div>
+    <div class="panel-section">
+      <div class="btn-row"><button class="panel-btn" id="btn-shuffle">shuffle plate</button><button class="panel-btn" id="btn-pause">pause</button></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-full">fullscreen</button><button class="panel-btn" id="btn-reset">reset</button></div>
+      <div class="assign-hint">keys: space play · 1–9, 0 material · R shuffle plate · G generate look · C new colourway · H hide ui · F fullscreen · drag on plate to bow it</div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div id="color-picker" class="am-color-picker">
+  <div id="cp-sv-wrap" class="am-cp-sv-wrap"><canvas id="cp-sv-canvas" class="am-cp-sv-canvas" width="180" height="140"></canvas><div id="cp-sv-cursor" class="am-cp-sv-cursor"></div></div>
+  <input type="range" id="cp-hue" class="am-cp-hue" min="0" max="360" value="0" />
+  <div class="am-cp-bottom"><div id="cp-preview" class="am-cp-preview"></div><input type="text" id="cp-hex" class="am-cp-hex" value="#ffffff" maxlength="7" spellcheck="false" /></div>
+</div>
+
+<div class="footer-copy"><span>Send/Return</span><span id="footer-read"></span></div>
+<script>

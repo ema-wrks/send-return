@@ -1,0 +1,1 @@
+{ "name": "send-return-tools", "private": true, "description": "Checks for the Send/Return page (jsdom UI/logic tests + shader tooling)", "devDependencies": { "jsdom": "^29.1.1" } }
