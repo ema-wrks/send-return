@@ -224,7 +224,7 @@ function pxFor(ratioIdx, shortSide) {
   const k = shortSide / Math.min(r.w, r.h); return { w: Math.round(r.w * k), h: Math.round(r.h * k) };
 }
 function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px'; }
-function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000); }
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 function renderStill(ratioIdx) {
   const prevRatio = S.ratio, prevOut = outOverride;

@@ -2026,14 +2026,35 @@ $('btn-loop').addEventListener('click', () => { AU.loop = !AU.loop; $('btn-loop'
    calling stop() on a dead recorder (that threw, so nothing saved and the button stuck on 'stop & save').
    A timed length (30 s / 1 min / 3 min) counts down on the button and saves itself. */
 const REC_LENS = [{ n: 'manual', s: 0 }, { n: '30 s', s: 30 }, { n: '1 min', s: 60 }, { n: '3 min', s: 180 }];
-let rec = null, recChunks = [], recPrevOut = null, recTimer = 0, recT0 = 0, recDone = false, recMime = '', recName = '';
+let rec = null, recChunks = [], recPrevOut = null, recTimer = 0, recT0 = 0, recDone = false, recMime = '', recName = '', recSink = null, recStarting = false;
 function recLabel(t) { return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); }
-function finishRec(note) {
+/* The video streams to a file in the browser's private storage (OPFS) as it records, instead of piling up in memory:
+   long or 4K takes held in RAM made Safari kill and reload the tab. Falls back to memory where OPFS writing is missing.
+   The last take's file is kept until the next recording starts, so its download can finish. */
+async function openRecSink(name) {
+  try {
+    if (!navigator.storage || !navigator.storage.getDirectory) return null;
+    const dir = await navigator.storage.getDirectory();
+    const old = [];
+    for await (const n of dir.keys()) if (n.startsWith('rec-')) old.push(n);
+    for (const n of old) await dir.removeEntry(n).catch(() => {});
+    const handle = await dir.getFileHandle('rec-' + name, { create: true });
+    if (!handle.createWritable) return null;
+    return { handle, writable: await handle.createWritable(), chain: Promise.resolve(), failed: false };
+  } catch (e) { console.warn('recording to memory (no file storage):', e); return null; }
+}
+async function finishRec(note) {
   if (recDone) return; recDone = true;
   clearInterval(recTimer);
-  const btn = $('btn-rec');
-  if (recChunks.length) { download(new Blob(recChunks, { type: recMime || 'video/webm' }), recName); toast(note || 'video saved'); }
-  else toast(note || 'recording failed: the browser produced no video');
+  const btn = $('btn-rec'), sink = recSink; recSink = null;
+  btn.textContent = 'saving…';
+  let saved = false;
+  if (sink) {
+    try { await sink.chain; await sink.writable.close(); const f = await sink.handle.getFile(); if (f.size) { download(f, recName); saved = true; } }
+    catch (e) { console.error('could not finish the recording file', e); }
+  }
+  if (!saved && recChunks.length) { download(new Blob(recChunks, { type: recMime || 'video/webm' }), recName); saved = true; }
+  toast(saved ? (note || 'video saved') : (note || 'recording failed: the browser produced no video'));
   rec = null; recChunks = []; outOverride = recPrevOut; resize(true); clearTargets();
   btn.textContent = 'record video'; btn.classList.remove('rec');
 }
@@ -2044,9 +2065,10 @@ function stopRecord() {
   try { rec.stop(); } catch (_) { finishRec(); }
   setTimeout(() => { if (!recDone) finishRec(); }, 4000);         // belt and braces: never leave the button stuck
 }
-function toggleRecord() {
+async function toggleRecord() {
   const btn = $('btn-rec');
   if (rec) { stopRecord(); return; }
+  if (recStarting || recSink) return;
   if (!canvas.captureStream || !window.MediaRecorder) { btn.textContent = 'not supported'; return; }
   recPrevOut = outOverride;
   if (S.outRes > 0) { outOverride = pxFor(S.ratio, OUTRES[S.outRes].v); resize(true); }
@@ -2064,7 +2086,20 @@ function toggleRecord() {
   recChunks = []; recDone = false;
   const len = REC_LENS[S.recLen || 0].s;
   recName = 'send-return_' + RATIOS[S.ratio].n.replace(':', 'x') + '_' + W + 'x' + H + (len ? '_' + len + 's' : '') + '_' + stamp() + '.' + ext;
-  rec.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+  recStarting = true; btn.textContent = 'starting…';
+  const sink = recSink = await openRecSink(recName);
+  recStarting = false;
+  rec.ondataavailable = (e) => {
+    if (!e.data || !e.data.size) return;
+    if (!sink) { recChunks.push(e.data); return; }
+    const d = e.data;
+    sink.chain = sink.chain.then(() => sink.failed ? null : sink.writable.write(d)).catch((err) => {
+      if (sink.failed) return; sink.failed = true;
+      console.error('recording file write failed', err);
+      toast('recording stopped: could not write to disk (' + (err.name || 'error') + ') · saved what was captured');
+      stopRecord();
+    });
+  };
   rec.onstop = () => finishRec();
   rec.onerror = (e) => { console.error('recorder error', e.error || e); stopRecord(); toast('recording stopped: ' + ((e.error && e.error.name) || 'encoder error') + ' · saved what was captured'); };
   rec.start(500); recT0 = performance.now();
@@ -2640,7 +2675,7 @@ function pxFor(ratioIdx, shortSide) {
   const k = shortSide / Math.min(r.w, r.h); return { w: Math.round(r.w * k), h: Math.round(r.h * k) };
 }
 function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px'; }
-function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000); }
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 function renderStill(ratioIdx) {
   const prevRatio = S.ratio, prevOut = outOverride;
