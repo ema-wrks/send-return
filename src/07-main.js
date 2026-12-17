@@ -42,7 +42,7 @@ function updateSplashes(dt) {
   for (let i = splashes.length - 1; i >= 0; i--) if (plate.time - splashes[i].t0 > 4.8) splashes.splice(i, 1);
   if (MATS[S.mat].id !== 'liquid' || V.splash <= 0.01) { lastBeatV = F.beat; return; }
   splashCool -= dt;
-  const x = plateExt(), live = AU.ctx && (AU.mode === 'mic' || (AU.mode === 'file' && AU.playing));
+  const x = plateExt(), live = audioLive();
   const rx = (Math.random() * 2 - 1) * x.hx * 0.88, ry = (Math.random() * 2 - 1) * x.hy * 0.88;
   if (live) {
     if (F.beat > 0.6 && lastBeatV <= 0.6 && splashCool <= 0 && Math.random() < Math.min(1, V.splash)) { spawnSplash(rx, ry, 0.55 + 0.7 * F.level + 0.5 * F.bass); splashCool = 0.12; }
@@ -53,11 +53,25 @@ function updateSplashes(dt) {
   lastBeatV = F.beat;
 }
 
+/* Backdrop: there is no track, so a slow synthetic performance drives the same audio -> plate routing the look was made with: drifting
+   levels, a wandering pitch and, when lively, a soft pulse every few seconds. People who ask for less motion get a still frame. */
+const bd = { t: 0, next: 2.5 }, reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function fakeSend(dt) {
+  const e = BACKDROP.energy, t = bd.t += dt, w = (f, p) => .5 + .5 * Math.sin(t * f + p);
+  F.bass = e * (.25 + .5 * w(.37, 0)); F.sub = e * (.2 + .4 * w(.23, 2)); F.mid = e * (.2 + .5 * w(.53, 1.3));
+  F.high = e * (.15 + .45 * w(.91, 2.1)); F.air = e * (.1 + .3 * w(1.3, 4)); F.flux = e * .25 * w(.7, 1);
+  F.level = (F.bass + F.mid + F.high) / 3 * 1.2;
+  F.pitch = clamp(.5 + .32 * Math.sin(t * .11) + .12 * Math.sin(t * .29 + 1), 0, 1);
+  F.centroid = clamp(.45 + .3 * Math.sin(t * .17 + 2), 0, 1);
+  if (e > .75 && t > bd.next) { F.beat = Math.max(F.beat, .8); AU.hits++; bd.next = t + 2.2 + Math.random() * 2.2; }
+}
 let last = performance.now(), frameN = 0, fpsAcc = 0, fps = 60, uiTick = 0;
 function loop(now) {
   requestAnimationFrame(loop);
+  if (ren) { last = now; return; }                                        // a video is rendering frame by frame: it drives the scene
   const dt = clamp((now - last) / 1000, 0.001, 0.05); last = now;
-  if (!S.paused) { analyse(dt); step(dt); tickEvolve(dt); }
+  if (BACKDROP && reduceMotion && plate.time > 2.5) S.paused = true;       // let the grains settle, then hold the frame
+  if (!S.paused) { analyse(dt); if (BACKDROP) fakeSend(dt); step(dt); tickEvolve(dt); }
   if (GL_OK) renderFrame(dt);
   fpsAcc += dt; frameN++;
   if (fpsAcc > 0.5) { fps = frameN / fpsAcc; frameN = 0; fpsAcc = 0; }
@@ -70,7 +84,7 @@ function loop(now) {
 }
 
 /* ---- Boot ---------------------------------------------------- */
-loadSaved();
+if (BACKDROP) { applyState(BACKDROP.look); S.fill = 1; S.paused = false; } else loadSaved();   // a backdrop carries its own look and fills any window
 layoutCanvas();
 syncAllUI();
 let bootOk = true;

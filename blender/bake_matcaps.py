@@ -1,15 +1,19 @@
 # Bakes the Send/Return material atlas: eight real Cycles materials, each an orthographic sphere (a matcap),
-# lit by its own studio rig, packed 4x2 into atlas.jpg.
-#   run:  Blender -b -P bake_matcaps.py
+# lit by its own studio rig, packed 4x2 into atlas.png (lossless 8-bit, dithered).
+#   run:  Blender -b -P bake_matcaps.py          (CPU, all cores: about an hour at the defaults; QUICK=1 for a 3-tile preview)
+#   env overrides: TILE, SS, SAMPLES, DITHER; ONLY=chrome_dark,satin renders just those tiles and writes atlas_test.png
 # Tiles (row 0 on top): chrome-dark, slime, water, sand / glitter-flake, plate, chrome-light, satin-silver
-import bpy, os, math
+# TILE must be a power of two: the app mipmaps the atlas, and power-of-two tiles keep every mip level from mixing neighbours.
+import bpy, os, math, zlib, struct
 import numpy as np
 
-OUT = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()   # tiles + atlas.jpg land next to this script
+OUT = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()   # tiles + atlas.png land next to this script
 QUICK = bool(os.environ.get('QUICK'))
-TILE = 128 if QUICK else 256
-SS = 2
-SAMPLES = 24 if QUICK else 96
+ONLY = [n for n in os.environ.get('ONLY', '').split(',') if n]
+TILE = int(os.environ.get('TILE', 128 if QUICK else 1024))
+SS = int(os.environ.get('SS', 3))                  # each tile is rendered at TILE*SS and box-filtered down
+SAMPLES = int(os.environ.get('SAMPLES', 24 if QUICK else 160))
+assert TILE & (TILE - 1) == 0, 'TILE must be a power of two'
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
@@ -24,6 +28,8 @@ sc.render.resolution_x = sc.render.resolution_y = TILE * SS
 sc.render.resolution_percentage = 100
 sc.render.image_settings.file_format = 'PNG'
 sc.render.image_settings.color_mode = 'RGB'
+sc.render.image_settings.color_depth = '16'   # keep precision until the final dithered 8-bit atlas
+sc.render.dither_intensity = 0
 sc.view_settings.view_transform = 'Standard'
 sc.view_settings.look = 'None'
 
@@ -144,7 +150,7 @@ bpy.ops.object.shade_smooth()
 
 tiles = []
 for name, kw, rig, ev in TILES:
-    if QUICK and name not in ('chrome_dark', 'chrome_light', 'satin'):
+    if (QUICK and name not in ('chrome_dark', 'chrome_light', 'satin')) or (ONLY and name not in ONLY):
         tiles.append(np.zeros((TILE, TILE, 3), dtype=np.float32)); continue
     show_rig(rig)
     ball.data.materials.clear(); ball.data.materials.append(mat(name, **kw))
@@ -152,21 +158,63 @@ for name, kw, rig, ev in TILES:
     sc.render.filepath = path; sc.view_settings.exposure = ev
     bpy.ops.render.render(write_still=True)
     img = bpy.data.images.load(path, check_existing=False)
-    a = np.array(img.pixels[:], dtype=np.float32).reshape(TILE * SS, TILE * SS, 4)[:, :, :3]
+    img.colorspace_settings.name = 'Non-Color'                     # 16-bit PNGs load as float: read the stored values, untransformed
+    buf = np.empty(TILE * SS * TILE * SS * 4, dtype=np.float32); img.pixels.foreach_get(buf)
+    a = buf.reshape(TILE * SS, TILE * SS, 4)[:, :, :3]
     a = a.reshape(TILE, SS, TILE, SS, 3).mean(axis=(1, 3))
     tiles.append(a); bpy.data.images.remove(img)
     print('baked', name, 'mean', float(a.mean()))
 
+def extend_rim(a):
+    """The app samples a tile only inside radius 0.97 of the sphere. Outside the sphere the render shows the backdrop, which the
+    coarser mip levels would average into the rim. Past r = 0.975, repeat the colour found at r = 0.965 along the same direction, so
+    every mip level of the rim keeps the rim's own colour. (Nothing the app samples at full resolution changes.)"""
+    n = a.shape[0]
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    u, v = (xx + .5) / n * 2 - 1, (yy + .5) / n * 2 - 1
+    r = np.sqrt(u * u + v * v); m = r > .975
+    k = .965 / r[m]
+    sx, sy = (u[m] * k + 1) / 2 * n - .5, (v[m] * k + 1) / 2 * n - .5
+    x0, y0 = np.clip(np.floor(sx).astype(int), 0, n - 2), np.clip(np.floor(sy).astype(int), 0, n - 2)
+    fx, fy = (sx - x0)[:, None], (sy - y0)[:, None]
+    out = a.copy()
+    out[m] = (a[y0, x0] * (1 - fx) * (1 - fy) + a[y0, x0 + 1] * fx * (1 - fy) + a[y0 + 1, x0] * (1 - fx) * fy + a[y0 + 1, x0 + 1] * fx * fy)
+    return out
+
+def write_png(path, rgb):
+    """8-bit RGB PNG, rows top-first, with libpng's adaptive filter choice per row (smallest sum of |filtered bytes|)."""
+    h, w, _ = rgb.shape; a = rgb.astype(np.int16)
+    left = np.zeros_like(a); left[:, 1:] = a[:, :-1]
+    up = np.zeros_like(a); up[1:] = a[:-1]
+    ul = np.zeros_like(a); ul[1:, 1:] = a[:-1, :-1]
+    p = left + up - ul; pa, pb, pc = np.abs(p - left), np.abs(p - up), np.abs(p - ul)
+    paeth = np.where((pa <= pb) & (pa <= pc), left, np.where(pb <= pc, up, ul))
+    cands = [((c) & 0xff).astype(np.uint8).reshape(h, w * 3) for c in (a, a - left, a - up, a - (left + up) // 2, a - paeth)]
+    score = np.stack([np.minimum(c, 256 - c.astype(np.int16)).sum(axis=1) for c in cands])
+    best = score.argmin(axis=0)
+    rows = np.empty((h, w * 3 + 1), np.uint8); rows[:, 0] = best
+    for f in range(5): rows[best == f, 1:] = cands[f][best == f]
+    def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    with open(path, 'wb') as fh:
+        fh.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+                 + chunk(b'IDAT', zlib.compress(rows.tobytes(), 9)) + chunk(b'IEND', b''))
+
 COLS = 4
-atlas = np.zeros((TILE * 2, TILE * COLS, 4), dtype=np.float32); atlas[:, :, 3] = 1
+atlas = np.zeros((TILE * 2, TILE * COLS, 3), dtype=np.float32)      # rows top-first, as the PNG stores them
 for t, a in enumerate(tiles):
     col, row_from_top = t % COLS, t // COLS
-    y0 = (1 - row_from_top) * TILE
-    atlas[y0:y0 + TILE, col * TILE:(col + 1) * TILE, :3] = a
-im = bpy.data.images.new('atlas', TILE * COLS, TILE * 2, alpha=False)
-im.pixels = atlas.ravel().tolist()
-im.file_format = 'JPEG'
-sc.render.image_settings.quality = 93
-im.filepath_raw = os.path.join(OUT, 'atlas_quick.jpg' if QUICK else 'atlas.jpg')
-im.save()
-print('wrote', im.filepath_raw)
+    atlas[row_from_top * TILE:(row_from_top + 1) * TILE, col * TILE:(col + 1) * TILE] = extend_rim(a[::-1])   # Blender's rows are bottom-first
+# triangular dither of one 8-bit step, so smooth chrome gradients do not band
+rng = np.random.default_rng(7)
+d = (rng.random(atlas.shape, dtype=np.float32) - rng.random(atlas.shape, dtype=np.float32)) * float(os.environ.get('DITHER', 1))
+q = np.clip(np.floor(atlas * 255 + .5 + d), 0, 255).astype(np.uint8)
+path = os.path.join(OUT, 'atlas_quick.png' if QUICK else 'atlas_test.png' if ONLY else 'atlas.png')
+write_png(path, q)
+print('wrote', path, q.shape, os.path.getsize(path), 'bytes')
+if not (QUICK or ONLY):
+    # proto/atlas.rgb: the same atlas at 1024x512 (box-filtered), raw RGB top-first, for the JS prototypes
+    f = TILE // 256
+    small = atlas.reshape(512, f, 1024, f, 3).mean(axis=(1, 3))
+    rgb = os.path.join(OUT, '..', 'proto', 'atlas.rgb')
+    open(rgb, 'wb').write(np.clip(np.floor(small * 255 + .5), 0, 255).astype(np.uint8).tobytes())
+    print('wrote', rgb)

@@ -109,7 +109,7 @@ const MAT_TUNE = {
   soap:    () => { setP('bubSize', rnd(.6, 1.6)); setP('pop', rnd(.3, .8)); setP('prism', rnd(.5, 1)); setP('glow', rnd(.8, 1.3)); setP('gloss', rnd(.6, 1)); setP('flow', rnd(.4, 1.4)); setP('envmix', rnd(.2, .7)); setP('bloom', rnd(.2, .5)); setP('trails', 0); },
   sand:    () => { setP('grain', rnd(1.2, 2.4)); setP('jitter', rnd(.8, 1.6)); setP('settle', rnd(1, 2.2)); setP('bloom', rnd(.2, .5)); setP('trails', rnd(0, .2)); },
   slime:   () => { setP('thick', rnd(.8, 1.5)); setP('gloss', rnd(.5, .95)); setP('trans', rnd(.4, .9)); setP('ripple', rnd(.3, 1)); setP('bead', rnd(.25, .85)); setP('flow', rnd(.4, 1.5)); setP('bloom', rnd(.3, .7)); setP('trails', 0); },
-  metal:   () => { setP('drops', rnd(18000, 70000)); setP('dropSize', rnd(1.6, 3.2)); setP('loose', rnd(.4, .8)); setP('settle', rnd(1, 2.2)); setP('jitter', rnd(.7, 1.4)); setP('envmix', rnd(0, 1)); setP('gloss', rnd(.75, 1)); setP('bloom', rnd(.1, .35)); setP('trails', 0); },
+  metal:   () => { setP('drops', rnd(18000, 70000)); setP('dropSize', rnd(1.6, 3.2)); setP('pool', rnd(.35, .8)); setP('loose', rnd(.4, .8)); setP('settle', rnd(1, 2.2)); setP('jitter', rnd(.7, 1.4)); setP('envmix', rnd(0, 1)); setP('gloss', rnd(.75, 1)); setP('bloom', rnd(.1, .35)); setP('trails', 0); },
   glitter: () => { setP('grain', rnd(1.4, 2.8)); setP('sparkle', rnd(.5, 1)); setP('glow', rnd(.8, 1.6)); setP('trails', rnd(0, .6)); setP('bloom', rnd(.5, 1)); },
   light:   () => { setP('thick', rnd(.7, 1.6)); setP('glow', rnd(.9, 1.8)); setP('flow', rnd(.5, 2)); setP('bloom', rnd(.8, 1.4)); setP('trails', rnd(.3, .85)); setP('chroma', rnd(0, .4)); },
   bugs:    () => { setP('bdrops', rnd(4000, 16000)); setP('bsize', rnd(2.4, 4.6)); setP('bloose', rnd(.35, .7)); setP('settle', rnd(1, 2.2)); setP('jitter', rnd(.7, 1.5)); setP('bgather', Math.random() < .8 ? rnd(.6, 1) : rnd(-.9, -.4)); setP('bcrawl', rnd(.3, .8)); setP('bwander', rnd(.15, .6)); setP('bwob', rnd(.3, .8)); setP('gloss', rnd(.8, 1)); setP('prism', rnd(.4, 1)); setP('envmix', rnd(.1, .6)); setP('bloom', rnd(.1, .3)); setP('trails', 0); },
@@ -212,6 +212,7 @@ function tickEvolve(dt) {
     b.addEventListener('click', () => { S.locks[i] = !S.locks[i]; b.classList.toggle('on', S.locks[i]); }); lr.appendChild(b); });
 })();
 window.addEventListener('keydown', (e) => {
+  if (BACKDROP) return;
   if (e.target.tagName === 'INPUT' && e.target.type === 'text' || e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey) return;
   if (e.key === 'g' || e.key === 'G') generateLook(); else if (e.key === 'c' || e.key === 'C') newColourway();
 });
@@ -223,16 +224,58 @@ function pxFor(ratioIdx, shortSide) {
   if (!shortSide) { const save = S.ratio; S.ratio = ratioIdx; layoutCanvas(); const dpr = Math.min(window.devicePixelRatio || 1, 2) * S.scale; const o = { w: Math.round(frameRect.w * dpr), h: Math.round(frameRect.h * dpr) }; S.ratio = save; layoutCanvas(); return o; }
   const k = shortSide / Math.min(r.w, r.h); return { w: Math.round(r.w * k), h: Math.round(r.h * k) };
 }
-function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px'; }
+function smoothHint(o) {              // what smoothing will actually do at this size, for this material, and how video is made
+  if (!GL_OK) return '';
+  const fx = S.recMode !== 1 && frameExactOK(), vid = fx ? ' · video frame-exact, ' + videoFps(o) + ' fps' : ' · video live';
+  if (!S.ss) return vid;
+  const k = ssFactor(o), kv = ssFactor(o, !fx);
+  return smoothPart(o, k, kv) + vid;
+}
+function smoothPart(o, k, kv) {
+  if (k > 1 && kv === k) return ' · smoothed ' + k + '× (png + video)';
+  return (k > 1 ? ' · png smoothed ' + k + '×' : ' · png not smoothed (sprites too large for this GPU)')
+       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K (it is drawn live)' : ', video not smoothed');
+}
+function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+// Supersampling: render at 2x the size, then average down. Fine detail (grain, particles, thin film) gets properly anti-aliased, so when another
+// app (Figma, a browser) rescales the image it has clean edges to work with and does not turn crunchy. Limited to ~9 million rendered pixels.
+/* Export smoothing (S.ss): the scene is drawn at k x the output and filtered down (renderSceneSS). It is drawn in tiles, so any size
+   works, 4K included. k is 2, except: video above ~1080p is not smoothed (it is drawn live); a material whose largest sprite would pass
+   the GPU's point-size limit at k x gets a smaller k (sprites must keep their size); and the k x frame must fit the GPU's viewport. */
+function spriteMaxPx(h) {                // the largest point sprite the current material draws, px, for an output h px tall
+  const m = MATS[S.mat]; if (m.kind !== 'p') return 0;
+  const d = h / frameRect.h, pb = S.fill ? 1 : 3.2 / Math.max(3.2 - Math.abs(Math.sin((V.tilt || 0) * Math.PI / 180)) * 1.6, 1);
+  const s = m.id === 'bugs' ? Math.min(V.bsize * d * 33.2 * pb, 480)              // mirrors VS_PARTICLE's gl_PointSize, at its largest
+          : m.id === 'metal' ? V.dropSize * d * 9.45 * pb
+          : m.id === 'disco' ? V.tileSize * (1 - 0.78 * V.fine) * d * 3.75 * pb
+          : m.id === 'quartz' ? V.cSize * 5 * d * 5.7 * pb
+          : m.id === 'glitter' ? V.grain * 1.3 * d * (2.4 + 0.8 * V.sparkle) * pb
+          : V.grain * d * 1.625 * pb;
+  return s * 1.15;                       // headroom: audio routing can push a size up mid-export
+}
+function ssFactor(o, video) {
+  if (!S.ss || !gl) return 1;
+  let k = video && o.w * o.h > 2.2e6 ? 1 : 2;
+  const sp = spriteMaxPx(o.h);
+  if (sp > 0) k = Math.min(k, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] / sp);
+  const vp = gl.getParameter(gl.MAX_VIEWPORT_DIMS); k = Math.min(k, vp[0] / o.w, vp[1] / o.h);
+  k = Math.floor(k * 4) / 4;
+  return k >= 1.25 ? k : 1;
+}
 function renderStill(ratioIdx) {
   const prevRatio = S.ratio, prevOut = outOverride;
-  S.ratio = ratioIdx; outOverride = pxFor(ratioIdx, OUTRES[S.outRes].v); resize(true);
+  const tgt = pxFor(ratioIdx, OUTRES[S.outRes].v);
+  S.ratio = ratioIdx; outOverride = tgt; resize(true);
+  const k = ssFactor(tgt);                                         // after the resize: the sprite limit depends on this ratio's layout
   const regrain = ratioIdx !== prevRatio && S.fill && MATS[S.mat].kind === 'p';
   if (regrain) { buildSim(); for (let i = 0; i < 160; i++) renderFrame(1 / 60, true); }   // let the grains find this frame's nodal lines
-  renderFrame(1 / 60, true); renderFrame(1 / 60, true);
-  return new Promise((res) => canvas.toBlob((b) => { const rw = W, rh = H; S.ratio = prevRatio; outOverride = prevOut; resize(true); if (regrain) buildSim(); res({ blob: b, w: rw, h: rh }); }, 'image/png'));
+  ssK = k; renderFrame(1 / 60, true); renderFrame(1 / 60, true); ssK = 1; freeSS();   // smoothed: the scene at k x, filtered down on the GPU
+  return new Promise((res) => {
+    const done = (b) => { S.ratio = prevRatio; outOverride = prevOut; resize(true); if (regrain) buildSim(); res({ blob: b, w: tgt.w, h: tgt.h }); };
+    canvas.toBlob(done, 'image/png');
+  });
 }
 async function savePNG(ratioIdx) {
   if (!GL_OK) return;
@@ -243,7 +286,52 @@ async function saveAllRatios() {
   for (let i = 0; i < RATIOS.length; i++) { await savePNG(i); await new Promise(r => setTimeout(r, 350)); }
   toast('saved 4 ratios');
 }
-let recChips = null;
+/* ---- backdrop code: the look as a tiny standalone web page instead of a video ----
+   A copy of this very page with the current look baked in, no controls and no audio: it runs the same shaders live, so it stays sharp at any
+   size and weighs a few hundred KB instead of a video's tens of MB. Use it as a page, or as a full-window iframe behind a site. */
+function backdropHTML() {
+  const look = lookObject(); look.S.fill = 1;
+  const cfg = { v: 1, energy: S.bdMotion ? 1 : 0.5, look };
+  const json = JSON.stringify(cfg).replace(/</g, '\\u003c');
+  const open = '<scr' + 'ipt>', close = '</scr' + 'ipt>';             // never written whole inside this script: the page would end here
+  const i = SR_SOURCE.indexOf(open);
+  return (SR_SOURCE.slice(0, i) + open + 'window.SR_BACKDROP = ' + json + ';' + close + '\n' + SR_SOURCE.slice(i)).replace('<title>Send/Return</title>', '<title>Send/Return backdrop</title>');
+}
+function saveBackdrop() {
+  if (!GL_OK) return;
+  const html = backdropHTML();
+  download(new Blob([html], { type: 'text/html' }), 'send-return-backdrop_' + stamp() + '.html');
+  toast('backdrop saved · ' + Math.round(html.length / 1024) + ' KB');
+}
+const EMBED_SNIPPET = '<iframe src="send-return-backdrop.html" title="" aria-hidden="true" tabindex="-1" style="position:fixed;inset:0;width:100%;height:100%;border:0;z-index:-1;pointer-events:none"></iframe>';
+async function copyEmbed() {
+  try { await navigator.clipboard.writeText(EMBED_SNIPPET); toast('embed code copied · rename the saved file to match'); }
+  catch (_) { window.prompt('copy this embed code:', EMBED_SNIPPET); }
+}
+let recChips = null, overlayChips = null;
+function syncOverlayUI() {
+  const o = overlays[S.ratio], h = $('overlay-hint'); if (!h) return;
+  h.textContent = o ? RATIOS[S.ratio].n + ' overlay: ' + o.name + ' (' + o.w + ' × ' + o.h + ')' : 'no png loaded for ' + RATIOS[S.ratio].n + ' yet · each ratio keeps its own png';
+  $('btn-overlay-clear').disabled = !o;
+  if (overlayChips) overlayChips.sync();
+}
+function loadOverlayFile(f) {
+  if (!f || !GL_OK) return;
+  const url = URL.createObjectURL(f), img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    const a = img.naturalWidth / img.naturalHeight;
+    let idx = S.ratio;
+    const near = RATIOS.findIndex(r => Math.abs(r.w / r.h / a - 1) < 0.02);   // file the png under the ratio it was made for
+    if (near >= 0) idx = near; else toast('png is ' + img.naturalWidth + ' × ' + img.naturalHeight + ', not a frame ratio: it will be stretched to ' + RATIOS[idx].n);
+    setOverlay(idx, img, f.name); S.overlay = 1;
+    if (idx !== S.ratio && !rec) { S.ratio = idx; resize(true); clearTargets(); scatterGrains(); ratioChips.sync(); }
+    if (near >= 0) toast('overlay loaded for ' + RATIOS[idx].n);
+    updateExportHint();
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); toast('could not read that image'); };
+  img.src = url;
+}
 (function buildFrame() {
   const f = $('frame-ui');
   const t = document.createElement('div'); t.className = 'section-title'; t.textContent = 'frame'; f.appendChild(t);
@@ -255,7 +343,31 @@ let recChips = null;
     recChips = makeChips(host, REC_LENS.map(r => 'rec ' + r.n), () => S.recLen || 0, (i) => { if (rec) return; S.recLen = i; });
     host.replaceWith(recChips);
   }
+  { // backdrop code
+    const bt = document.createElement('div'); bt.className = 'swatch-label'; bt.textContent = 'website backdrop · live code, no video'; $('res-chips').parentElement.appendChild(bt);
+    const bh = document.createElement('div'); bh.className = 'chips'; $('res-chips').parentElement.appendChild(bh);
+    makeChips(bh, ['calm', 'lively'], () => S.bdMotion, (i) => { S.bdMotion = i; });
+    const row = document.createElement('div'); row.className = 'btn-row';
+    row.innerHTML = '<button class="panel-btn" id="btn-backdrop">save backdrop code</button><button class="panel-btn" id="btn-embed">copy embed code</button>';
+    $('res-chips').parentElement.appendChild(row);
+    $('btn-backdrop').addEventListener('click', saveBackdrop); $('btn-embed').addEventListener('click', copyEmbed);
+  }
+  { // png smoothing, and the video codec
+    const h1 = document.createElement('div'); h1.className = 'chips'; h1.style.marginTop = '8px'; recChips.insertAdjacentElement('afterend', h1);
+    const ssChips = makeChips(h1, ['standard', 'smooth 2×'], () => S.ss, (i) => { S.ss = i; updateExportHint(); saveSoon(); }); h1.replaceWith(ssChips);
+    const h2 = document.createElement('div'); h2.className = 'chips'; h2.style.marginTop = '8px'; ssChips.insertAdjacentElement('afterend', h2);
+    const codecChips = makeChips(h2, ['video mp4 · h.264', 'video webm · vp9'], () => S.recCodec, (i) => { if (rec) return; S.recCodec = i; }); h2.replaceWith(codecChips);
+    // video: rendered frame by frame (every frame, smoothed at any size, takes as long as it takes), or filmed live (the mic, knob moves)
+    const h3 = document.createElement('div'); h3.className = 'chips'; h3.style.marginTop = '8px'; codecChips.insertAdjacentElement('afterend', h3);
+    const modeChips = makeChips(h3, ['video frame-exact', 'video live'], () => S.recMode, (i) => { if (rec) return; S.recMode = i; syncRecBtn(); updateExportHint(); saveSoon(); }); h3.replaceWith(modeChips);
+    if (!frameExactOK()) { modeChips.title = 'this browser has no WebCodecs: video is recorded live'; }
+    syncRecBtn();
+  }
   const rs = document.createElement('div'); rs.className = 'swatch-label'; rs.textContent = 'short side in px'; $('res-chips').after(rs);
+  overlayChips = makeChips($('overlay-chips'), ['overlay off', 'overlay on'], () => S.overlay, (i) => { S.overlay = i; updateExportHint(); });
+  $('btn-overlay-up').addEventListener('click', () => $('overlay-file-input').click());
+  $('overlay-file-input').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; loadOverlayFile(f); });
+  $('btn-overlay-clear').addEventListener('click', () => { const o = overlays[S.ratio]; if (o) { gl.deleteTexture(o.tex); delete overlays[S.ratio]; updateExportHint(); } });
   updateExportHint();
   $('btn-save').addEventListener('click', () => savePNG(S.ratio));
   $('btn-save-all').addEventListener('click', saveAllRatios);

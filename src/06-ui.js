@@ -87,6 +87,7 @@ function buildMatCtls() {
   const host = $('mat-ctls'); host.innerHTML = '';
   const t = document.createElement('div'); t.className = 'section-title'; t.textContent = MATS[S.mat].name; host.appendChild(t);
   MATS[S.mat].ctl.forEach(id => makeSlider(id, host));
+  try { updateExportHint(); } catch (_) {}          // smoothing can depend on the material's sprite sizes (not yet defined at startup)
 }
 matChips = makeChips($('mat-chips'), MATS.map(m => m.name), () => S.mat, (i) => { S.mat = i; buildMatCtls(); });
 buildMatCtls();
@@ -233,7 +234,7 @@ document.querySelectorAll('#tabs .tab').forEach(b => b.addEventListener('click',
 
 /* persistence (versioned; reset clears it) */
 const LS_KEY = 'sendreturn.v2'; let saveT = 0;
-function saveSoon() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS_KEY, JSON.stringify({ P, S: { shape: S.shape, mat: S.mat, density: S.density, colMode: S.colMode, scale: S.scale, palette: S.palette, ratio: S.ratio, outRes: S.outRes, fill: S.fill, fam: S.fam, filter: S.filter }, PAT: { sgn: PAT.sgn, wb: PAT.wb, ph1: PAT.ph1, ph2: PAT.ph2, mix: PAT.mix }, MODS: MODS.map(m => ({ src: m.src, dst: m.dst, amt: m.amt })) })); } catch (_) {} }, 400); }
+function saveSoon() { if (BACKDROP) return; clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS_KEY, JSON.stringify({ P, S: { shape: S.shape, mat: S.mat, density: S.density, colMode: S.colMode, scale: S.scale, palette: S.palette, ratio: S.ratio, outRes: S.outRes, ss: S.ss, recMode: S.recMode, fill: S.fill, fam: S.fam, filter: S.filter }, PAT: { sgn: PAT.sgn, wb: PAT.wb, ph1: PAT.ph1, ph2: PAT.ph2, mix: PAT.mix }, MODS: MODS.map(m => ({ src: m.src, dst: m.dst, amt: m.amt })) })); } catch (_) {} }, 400); }
 function loadSaved() { try { const j = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (j) applyState(j); } catch (_) {} }
 function applyState(j) {
   {
@@ -247,6 +248,8 @@ function applyState(j) {
     if (Number.isInteger(s.ratio) && s.ratio < RATIOS.length) S.ratio = s.ratio;
     if (Number.isInteger(s.outRes) && s.outRes < OUTRES.length) S.outRes = s.outRes;
     if (s.fill === 0 || s.fill === 1) S.fill = s.fill;
+    if (s.ss === 0 || s.ss === 1) S.ss = s.ss;           // export smoothing (browser-saved only; look files don't carry it)
+    if (s.recMode === 0 || s.recMode === 1) S.recMode = s.recMode;   // video: frame-exact or live (browser-saved only)
     if (Number.isInteger(s.fam) && s.fam >= 0 && s.fam < FAMS[S.shape].length) S.fam = s.fam;
     S.filter = Number.isInteger(s.filter) && s.filter >= 0 && s.filter < FILTERS.length ? s.filter : 0;
     const q = j.PAT;
@@ -324,10 +327,12 @@ window.addEventListener('pointerup', () => { ptr.down = false; });
 ['dragenter', 'dragover'].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); document.documentElement.classList.add('drag-over'); }));
 ['dragleave', 'drop'].forEach(ev => window.addEventListener(ev, (e) => { if (ev === 'drop') e.preventDefault(); document.documentElement.classList.remove('drag-over'); }));
 window.addEventListener('drop', (e) => {
+  if (BACKDROP) return;
   const f = e.dataTransfer && [...e.dataTransfer.files].find(x => x.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|flac|ogg|aif|aiff)$/i.test(x.name));
   if (f) loadAudioFile(f);
 });
 window.addEventListener('keydown', (e) => {
+  if (BACKDROP) return;
   if (e.target.tagName === 'INPUT' && e.target.type === 'text' || e.target.tagName === 'SELECT') return;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if ((e.key >= '1' && e.key <= '9') || e.key === '0') { const i = e.key === '0' ? 9 : +e.key - 1; if (i < MATS.length) { S.mat = i; matChips.sync(); buildMatCtls(); saveSoon(); } }
@@ -335,4 +340,4 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'h' || e.key === 'H') document.documentElement.classList.toggle('ui-off');
   else if (e.key === 'f' || e.key === 'F') toggleFull();
 });
-window.addEventListener('resize', () => { resize(); positionPanel(); });
+window.addEventListener('resize', () => { resize(); positionPanel(); if (BACKDROP) { clearTimeout(window._bdT); window._bdT = setTimeout(() => { if (GL_OK) buildSim(); }, 250); } });   // grains are laid out for the window's shape
