@@ -132,6 +132,11 @@
     #panel-grip, #panel-open { touch-action:none; }
   }
   @media (hover:none) { #cursor{display:none;} html,body{cursor:auto;} a,button{cursor:pointer;} }
+
+  /* exported backdrop: just the canvas, filling the window, no controls, no custom cursor */
+  html.backdrop body { cursor:auto; }
+  html.backdrop #cursor, html.backdrop #drop-hint, html.backdrop #loader, html.backdrop .toast { display:none !important; }
+  html.backdrop #gl { box-shadow:none; }
 </style>
 </head>
 <body>
@@ -197,6 +202,13 @@
   </div>
   <div class="tab-page" data-page="out">
     <div class="panel-section" id="frame-ui"></div>
+    <div class="panel-section" id="overlay-ui">
+      <div class="section-title">overlay · png on top</div>
+      <div class="chips" id="overlay-chips"></div>
+      <div class="btn-row"><button class="panel-btn" id="btn-overlay-up">upload png</button><button class="panel-btn" id="btn-overlay-clear">remove</button></div>
+      <input type="file" id="overlay-file-input" class="file-input-hidden" accept="image/png,image/webp,image/*">
+      <div class="assign-hint" id="overlay-hint"></div>
+    </div>
     <div class="panel-section" id="fx-ctls"></div>
     <div class="panel-section">
       <div class="section-title">export</div>

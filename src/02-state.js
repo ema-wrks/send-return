@@ -3,6 +3,11 @@
    Audio is the SEND; the plate, material and look are the RETURN.
    ============================================================ */
 'use strict';
+// The page exactly as it was delivered, before any UI is built into it: "save backdrop" bakes a look into a copy of this.
+const SR_SOURCE = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+// Set by an exported backdrop file ({ energy, look }): no controls, no audio, the look is baked in and moves by itself.
+const BACKDROP = window.SR_BACKDROP || null;
+if (BACKDROP) document.documentElement.classList.add('backdrop', 'ui-off');
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -62,6 +67,7 @@ const PARAMS = {
   splashSize:{ g:'mat',   label:'splash size',   min:0.4, max:2.5, step:0.01, def:1.0 },
   drops:     { g:'mat',   label:'bead / drop count', min:500, max:120000,step:500, def:30000 },
   dropSize:  { g:'mat',   label:'bead / drop size', min:0.5, max:9, step:0.05, def:2.4 },
+  pool:      { g:'mat',   label:'pooling · beads ↔ mercury', min:0, max:1, step:0.01, def:0.4, mod:true },
   prism:     { g:'mat',   label:'dispersion · iridescence', min:0, max:1, step:0.01, def:0.6 },
   shards:    { g:'mat',   label:'tile count',   min:500, max:30000,step:250, def:6000 },
   tileSize:  { g:'mat',   label:'tile size',    min:4,   max:30,  step:0.5,  def:11 },
@@ -137,7 +143,7 @@ const FILTERS = [
 const MATS = [
   { id:'sand',    name:'sand',         kind:'p', mat:0, ctl:['grain','jitter','settle'] },
   { id:'slime',   name:'slime',        kind:'f', mat:1, ctl:['thick','bead','flow','gloss','trans','ripple'] },
-  { id:'metal',   name:'liquid metal', kind:'p', mat:0, ctl:['drops','dropSize','loose','settle','jitter','envmix','gloss'] },
+  { id:'metal',   name:'liquid metal', kind:'p', mat:0, ctl:['drops','dropSize','pool','loose','settle','jitter','envmix','gloss'] },
   { id:'glitter', name:'glitter',      kind:'p', mat:0, ctl:['grain','sparkle','glow'] },
   { id:'light',   name:'light',        kind:'f', mat:4, ctl:['thick','glow','flow'] },
   { id:'liquid',  name:'water',        kind:'f', mat:5, ctl:['ripple','rings','splash','splashSize','flow','gloss','prism','envmix','glow'] },
@@ -167,6 +173,10 @@ const S = {     // discrete state
   evolve: 0, evolveScope: 0,                        // 0 off; scope 0 colour, 1 colour+plate, 2 everything
   filter: 0,                                        // index into FILTERS (which chip is lit)
   recLen: 0,                                        // recording length: index into REC_LENS (manual, 30 s, 1 min, 3 min)
+  bdMotion: 1,                                      // backdrop code: 0 calm, 1 lively
+  overlay: 1,                                       // png overlay on/off (the png itself is per ratio, loaded in the out tab, never saved)
+  ss: 0,                                            // png export smoothing: 0 standard, 1 = render at 2x and downsample (cleaner when another app rescales it)
+  recCodec: 0,                                      // video codec: 0 mp4 (h.264), 1 webm (vp9)
 };
 const SWATCH_NAMES = ['plate / background', 'colour 1', 'colour 2', 'colour 3', 'highlight'];
 

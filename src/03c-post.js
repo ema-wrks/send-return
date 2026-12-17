@@ -157,5 +157,6 @@ void main(){
   if (u_strobe > 0.) col = mix(col, 1. - col, u_strobe*step(.72, u_fbeat));   // a flash of negative on a kick
   col *= 1. - u_vig*smoothstep(.35, .95, length(v_uv - .5)*1.3);
   col += (h(gl_FragCoord.xy + fract(u_time)*91.) - .5)*u_grain*.12;
+  col += (ign(gl_FragCoord.xy) - .5)/255.;   // sub-bit dither: the dark gradients (vignette, bloom falloff) stop banding when quantised to 8 bits. Fixed in place, not re-rolled each frame: moving noise costs a video encoder bits and blocks it up
   o = vec4(clamp(col, 0., 1.), 1.);
 }`;

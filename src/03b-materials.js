@@ -14,6 +14,16 @@ vec3 chromeEnv(vec3 n, float gloss){
   vec3 sharp = mix(mcap(0, n), mcap(6, n), u_envmix);
   return mix(mcap(7, n), sharp, smoothstep(0., .55, gloss));
 }
+// Schlick's Fresnel: how much a surface reflects at this angle (c = cosine between normal and view), F0 = reflectance head-on
+float schlick(float c, float F0){ return F0 + (1. - F0)*pow(1. - clamp(c, 0., 1.), 5.); }
+// A softbox seen in a surface: the view ray reflected by normal n, compared with a rectangle that sits 'off' along direction L.
+// inn / out are the half-sizes where it starts to fade and where it ends; roughness widens the fade and dims it a little (energy spreads out).
+float softbox(vec3 n, vec2 L, float off, vec2 inn, vec2 out_, float rough){
+  vec3 rv = vec3(2.*n.z*n.xy, 2.*n.z*n.z - 1.);
+  vec2 wc = rv.xy - L*off, wr = vec2(dot(wc, L), dot(wc, vec2(-L.y, L.x)));
+  float s = rough*.2;
+  return (1. - smoothstep(inn.x, out_.x + s, abs(wr.x)))*(1. - smoothstep(inn.y, out_.y + s, abs(wr.y)))/(1. + rough*1.2);
+}
 vec3 tiltN(vec3 n){ float c = cos(u_tilt), s = sin(u_tilt); return normalize(vec3(n.x, n.y*c + n.z*s, -n.y*s + n.z*c)); }
 vec2 rotv(vec2 v){ float c = cos(u_rot), s = sin(u_rot); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
 vec2 rotvi(vec2 v){ float c = cos(u_rot), s = sin(u_rot); return vec2(c*v.x + s*v.y, -s*v.x + c*v.y); }
@@ -41,7 +51,7 @@ void main(){
   v_rn = vec2(rn, rn2); v_k = float(u_kind); v_tilt = vec2(0.); v_th = 0.;
   if (u_kind == 0){
     v_alb = base*(0.72 + 0.5*rn2); v_a = mix(0.45, 0.97, settled); v_lit = 1.;
-    gl_PointSize = u_psz*persp*(0.8 + 0.5*rn2);
+    gl_PointSize = u_psz*persp*(0.8 + 0.5*rn2)*1.25;     // the sprite is 1.25x the grain so its contact shadow fits
   } else if (u_kind == 1){
     v_alb = mix(base, vec3(1.), 0.25); v_a = 1.; v_lit = 0.3 + 0.7*settled;
     gl_PointSize = u_psz*persp*(1.0 + rn2*1.4 + u_sparkle*0.8);
@@ -79,9 +89,12 @@ void main(){
 
 const FS_PARTICLE = GLSL_HEAD + GLSL_MC + `
 in vec3 v_alb; in float v_a, v_k, v_lit, v_th; in vec2 v_rn, v_tilt;
-uniform float u_time, u_sparkle, u_glow, u_gloss, u_pnorm, u_prism, u_psz, u_bwob, u_shard, u_fine;
+uniform float u_time, u_sparkle, u_glow, u_gloss, u_pnorm, u_prism, u_psz, u_bwob, u_shard, u_fine, u_phase;
 uniform int u_pass;          // mirror tiles draw in two passes: 0 every shadow, then 1 every tile, so a pile reads as a stack
 uniform vec3 u_pal[5];
+uniform sampler2D u_dens;    // liquid metal: the pooling density buffer (u_pthr <= 0 means no pooling)
+uniform vec2 u_dinv;         // 1 / screen size, to look the buffer up from a fragment
+uniform float u_pthr;
 vec3 rampP(float t){
   t = fract(t)*3.;
   if (t < 1.) return mix(u_pal[1], u_pal[2], smoothstep(0., 1., t));
@@ -151,14 +164,15 @@ void main(){
       vec2 nl = vec2(nq.x/stretch, nq.y)*.95;
       nl += .11*(.4 + .6*u_bwob)*vec2(sin(nq.x*3.1 + h3*6.28 + tt*.8), sin(nq.y*2.7 + h5*6.28 - tt*.6))*(1. - rr);
       vec3 n = normalize(vec3(dirS*nl.x + perp*nl.y, sqrt(max(1. - dot(nl, nl), .04))));
-      float fres = .04 + .96*pow(1. - n.z, 4.);
+      float fres = schlick(n.z, .04);
       vec3 env = chromeEnv(tiltN(n), 1.);
       vec3 shell = vec3(.012) + v_alb*.02;                                                // black lacquer whatever the ground colour
       vec3 irid = rampP(.62 + .5*(1. - n.z) + .15*v_rn.x)*fres*.95*u_prism;                 // a shell flashes blue-green-violet toward its rim
+      // elytra shimmer: a slow band of thin-film colour that travels across the wing cases as the body turns and crawls (it follows the view angle)
+      irid += rampP(dot(nq, vec2(.55, .35)) + .5*h3 + u_phase*.035 + .4*(1. - n.z))*(.18 + .82*fres)*.32*u_prism*(1. - .4*rr);
       // the key light is a window, so lacquer shows it as a soft-cornered rectangle, not a dot; it slides over the body as it moves
-      vec3 rv = vec3(2.*n.z*n.xy, 2.*n.z*n.z - 1.);                                        // the view ray reflected (view = +z)
-      vec2 wc = rv.xy - L*(.36 + .12*h3), wr = vec2(dot(wc, L), dot(wc, vec2(-L.y, L.x)));
-      float win = (1. - smoothstep(.04, .17, abs(wr.x)))*(1. - smoothstep(.08, .26, abs(wr.y)))*.75;
+      float rough = (1. - u_gloss)*.2;
+      float win = softbox(n, L, .36 + .12*h3, vec2(.04, .08), vec2(.17, .26), rough)*.75;
       float sheen = pow(max(dot(n, normalize(vec3(L*.5, 1.))), 0.), 24.)*.35;              // the broad soft sheen of the room around the window
       float back = pow(max(dot(n, normalize(vec3(-L*.6, 1.))), 0.), 160.)*.7;              // a small second light behind
       float rimL = pow(1. - n.z, 5.)*max(0., dot(normalize(n.xy + 1e-5), -L))*.4*smoothstep(.45, .08, luma(u_pal[0]));   // a cool rim from behind, only on a dark plate (on a light one it reads as an outline)
@@ -200,6 +214,11 @@ void main(){
         nn = normalize(nn);
         vec3 col = mirrorEnv(nn)*mix(vec3(1.), (.35 + v_alb*1.3)*.5, .75*u_fine);        // confetti is faintly tinted foil, quiet until it catches a lamp
         col += .3*(1. - smoothstep(0., .012, e))*(1. - u_fine);                          // the arris of a thick tile is a hairline of light
+        // the bevel: a thin polished chamfer that lights up on the sides facing the key lamp, like cut glass
+        if (e > 0. && e < bw){
+          float facing = max(dot(normalize(en.x*ax.xy + en.y*bx.xy + 1e-5), normalize(vec2(-.5, .7))), 0.);
+          col += vec3(.9, .96, .94)*(1. - e/bw)*(1. - e/bw)*(.1 + .55*facing)*(1. - u_fine);
+        }
         vec3 nf = normalize(nn + u_fine*.35*vec3(sin(rn*91.), sin(rn2*77.), 0.));        // each foil piece is crinkled its own way
         float gl = pow(max(dot(nf, normalize(vec3(-.35, .45, 1.))), 0.), 140.) + .6*pow(max(dot(nf, normalize(vec3(.5, -.2, 1.))), 0.), 220.);   // two lamps
         col += gl*u_fine*4.*mix(vec3(1.), v_alb, .25);                                     // a piece flashes as its flutter turns it to a lamp
@@ -216,7 +235,7 @@ void main(){
       }
     }
   } else if (v_k > 1.5){
-    // a bead of mercury: a little mirror sphere in the same studio, with a soft shadow on the plate
+    // a bead of mercury: a little mirror sphere in the same studio, with a soft shadow on the plate (none where a pool already covers the ground)
     vec2 cs = c/.74;
     float rs = dot(cs, cs);
     if (rs <= 1.){
@@ -225,15 +244,27 @@ void main(){
     } else {
       float sh = 1. - smoothstep(.15, 1., length((cs - vec2(.16, -.22))/.95));
       if (sh <= 0.) discard;
-      o = vec4(0., 0., 0., sh*.42);
+      float pa = u_pthr > 0. ? smoothstep(u_pthr - .07, u_pthr + .07, textureLod(u_dens, gl_FragCoord.xy*u_dinv, 0.).r) : 0.;
+      o = vec4(0., 0., 0., sh*.42*(1. - pa));
     }
   } else if (v_k < .5){
-    // a grain is a little rough sphere lit by the baked studio
-    if (r2 > 1.) discard;
-    vec3 n = vec3(c, sqrt(1. - r2));
-    n.xy = rotv(n.xy);
-    vec3 m = mcap(3, tiltN(n));
-    o = vec4(v_alb*m*1.3, v_a*smoothstep(1., .72, sqrt(r2)));
+    // a grain is a little rough sphere lit by the baked studio, resting on the plate with a small contact shadow;
+    // now and then one catches the key lamp with a glint. (The sprite is drawn larger than the grain so the shadow fits.)
+    vec2 cs = c/.8; float rs = dot(cs, cs);
+    if (rs > 1.){
+      float sh = 1. - smoothstep(.2, 1.4, length((cs - vec2(.14, -.2))/.95));
+      if (sh <= 0.) discard;
+      o = vec4(0., 0., 0., sh*.3*v_a);
+    } else {
+      vec3 n = vec3(cs, sqrt(1. - rs));
+      n.xy = rotv(n.xy);
+      vec3 nt = tiltN(n);
+      vec3 m = mcap(3, nt);
+      vec3 col = v_alb*m*1.3;
+      float glint = step(.88, v_rn.x)*pow(max(dot(nt, normalize(vec3(-.35, .45, 1.))), 0.), 70.)*u_gloss;
+      col += glint*.9;
+      o = vec4(col, v_a*smoothstep(1., .82, sqrt(rs)));
+    }
   } else {
     // a flake is a tiny mirror whose facet rolls with the vibration; it only lights when it faces a softbox
     float ang = v_rn.x*6.2832 + u_time*(0.4 + v_rn.y*2.2)*(0.3 + u_sparkle*2.);
@@ -243,10 +274,70 @@ void main(){
     vec2 q = vec2(ca*c.x - sa*c.y, sa*c.x + ca*c.y);
     float body = 1. - smoothstep(.62, .95, max(abs(q.x), abs(q.y)));
     float glint = pow(max(luma(m) - .3, 0.), 1.4)*u_sparkle;
+    // a true flash: the flake's facet reflects the view ray, and it blazes only when that lands on a lamp (two lamps, one slowly circling)
+    vec3 fn = tiltN(normalize(vec3(rotv(tv), 0.9)));
+    vec3 rr = vec3(2.*fn.z*fn.xy, 2.*fn.z*fn.z - 1.);
+    float la = u_time*.22;
+    float flash = pow(max(dot(rr, normalize(vec3(cos(la)*.45, sin(la)*.45 + .1, .9))), 0.), 90.) + .7*pow(max(dot(rr, normalize(vec3(-.4, -.3, .85))), 0.), 120.);
+    glint += flash*u_sparkle*1.6;
     float cross_ = max(0., 1. - abs(c.x)*4.)*max(0., 1. - abs(c.y)) + max(0., 1. - abs(c.y)*4.)*max(0., 1. - abs(c.x));
     vec3 col = v_alb*m*v_lit*.42*body + vec3(1.)*glint*cross_*.95;
     o = vec4(col*u_glow*u_pnorm, 1.);              // additive: u_pnorm keeps the total light the same however many flakes are drawn
   }
+}`;
+
+/* ---- Liquid-metal pooling. Beads that sit close together fuse into mercury, like metaballs. Two small passes, run before the beads are drawn:
+   1. FS_MDENS splats a soft round kernel for every bead into a half-resolution density buffer (additive). R = summed density, which decides
+      where mercury stands: one bead alone never reaches the threshold under its own body, but two or three neighbours do, and the gap between
+      them fills in. GB = the summed exact slope of every kernel (small, well-behaved numbers), which gives the pool's surface its shape.
+   2. FS_MPOOL draws the pool wherever density is over the threshold, as chrome in the same studio as the beads, shaded from that summed slope. ---- */
+const VS_MDENS = GLSL_HEAD + `
+uniform sampler2D u_state;
+uniform int u_S;
+uniform mat3 u_Hinv;
+uniform float u_psz, u_dsc;       // bead size (px), and the density buffer's scale relative to the screen
+out float v_rk;
+float hash21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x*p.y); }
+void main(){
+  ivec2 id = ivec2(gl_VertexID % u_S, gl_VertexID / u_S);
+  vec4 s = texelFetch(u_state, id, 0);
+  vec3 h = u_Hinv*vec3(s.xy, 1.);
+  gl_Position = vec4(h.xy/h.z, 0., 1.);
+  float rn2 = hash21(vec2(float(id.y), float(id.x))*1.3 + 7.1);          // the same seed the bead sprite uses for its size
+  float db = u_psz*(3.2/h.z)*(.5 + 6.5*rn2*rn2*rn2)*1.35*.74;            // the bead's drawn diameter in px (sprite 1.35x, sphere .74 of it)
+  v_rk = db*.9;                                                           // kernel radius, px: just under the bead, so it hides beneath it
+  gl_PointSize = max(2.*v_rk*u_dsc, 1.);
+}`;
+const FS_MDENS = GLSL_HEAD + `
+in float v_rk; out vec4 o;
+void main(){
+  vec2 c = gl_PointCoord*2. - 1.; float r2 = dot(c, c);
+  if (r2 >= 1.) discard;
+  float g = 1. - r2; g *= g;                                              // smooth bump, 1 at the centre, 0 and flat at the rim
+  // the bump's height is (radius x g), so its slope in screen px is exactly -4(1-r2)c, whatever the bead's size. Writing that, rather than the
+  // height, keeps every value small: heights grow with bead size and a half-float buffer then steps visibly (stepped rings on the pool).
+  vec2 cu = vec2(c.x, -c.y);                                              // y up, like the screen
+  o = vec4(g, -4.*(1. - r2)*cu, 0.);
+}`;
+const FS_MPOOL = GLSL_HEAD + GLSL_MC + `
+in vec2 v_uv; out vec4 o;
+uniform sampler2D u_dens;
+uniform vec2 u_dtx;               // one density texel, in uv
+uniform float u_pthr, u_gloss;    // the density where mercury stands; gloss
+uniform vec3 u_pal[5];
+void main(){
+  vec4 d = textureLod(u_dens, v_uv, 0.);
+  float a = smoothstep(u_pthr - .07, u_pthr + .07, d.r);
+  // a soft cast shadow, thrown down and to the right like the beads' own
+  float sh = smoothstep(u_pthr*.35, u_pthr*.9, textureLod(u_dens, v_uv - vec2(.5, -.7)*u_dtx*3., 0.).r)*.4;
+  if (a <= .003 && sh <= .01) discard;
+  vec2 sl = d.gb;                                                          // surface slope, summed exactly from every bead's kernel
+  vec3 n = normalize(vec3(-sl*1.5, 1.));
+  n.xy = rotv(n.xy);
+  vec3 tint = mix(vec3(1.), (u_pal[1] + u_pal[2] + u_pal[3])*.3333, .12);
+  vec3 col = chromeEnv(tiltN(n), u_gloss)*tint*(.9 + .3*u_gloss);
+  float A = a + sh*(1. - a);
+  o = vec4(col*a/max(A, 1e-4), A);
 }`;
 
 const FS_MATERIAL = GLSL_HEAD + GLSL_FIELD + GLSL_MC + `
@@ -314,6 +405,7 @@ bool soapCell(vec2 cell, float fl, float occ, float tf, out vec2 cc, out float R
 }
 float bead(float x){ float t = max(1. - x*x, 0.); return t*sqrt(t); }            // rounded bead profile, (1-x²)^1.5
 float beadD(float x){ return -3.*x*sqrt(max(1. - x*x, 0.)); }                   // its slope
+float sdRBox(vec2 p, vec2 b, float r){ vec2 q = abs(p) - b + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }   // rounded rectangle, signed distance
 float vn2(vec2 p){ vec2 i = floor(p), f = fract(p), u = f*f*(3. - 2.*f);
   return mix(mix(hash21(i), hash21(i + vec2(1., 0.)), u.x), mix(hash21(i + vec2(0., 1.)), hash21(i + vec2(1., 1.)), u.x), u.y); }
 // Slime beads: noise that slides along the strands (two phases cross-faded, so it can flow for ever without smearing out)
@@ -369,32 +461,57 @@ void main(){
       vec2 gx = sg*gp/eps - x*gw/wpl;                                   // exact: the band is a smooth function of the field
       vec2 gH = gw*g1 + wpl*beadD(x)*gx;                                // height = width × profile: a fat bead stands taller
       gH *= min(1., 2.5/(length(gH) + 1e-5));                           // no surface is steeper than a wall (the disc's centre is singular)
-      vec3 n = normalize(vec3(-rotv(gH)*.9 - rotv(gp)*cph*u_ripple*.0022, 1.));
+      // a faint surface-tension skin: a fine second layer of ripple on top of the bead normals, so the goo is never perfectly smooth
+      vec2 skin = (vec2(vn2(p*qs*6. + 3.1 + ft*2.), vn2(p*qs*6. + 9.7 - ft*2.)) - .5)*.07*(.4 + u_ripple);
+      vec3 n = normalize(vec3(-rotv(gH)*.9 - rotv(gp)*cph*u_ripple*.0022 + skin, 1.));
       vec3 nt = tiltN(n);
       float T = g1*wpl/w0;                                              // thickness, relative to a plain strand
       float absorb = 1. - exp(-T*2.2);
       float ts = u_colMode == 0 ? .5 + f*.1 + (bn - .5)*.3 : tc;       // field colouring: goo colour drifts along the strand, not split across it
-      vec3 thin = mix(ramp(ts + .08), vec3(1.), .12)*1.1, deep = ramp(ts)*.32;
+      vec3 tint = ramp(ts);
+      // subsurface: each colour channel is absorbed at its own rate (Beer-Lambert), so thick beads go deep and saturated while the thin edges
+      // stay clear, and the thickest part glows from within as light scatters through it
+      vec3 sig = -log(clamp(tint, .05, .98))*1.5 + .12;
+      vec3 deep = tint*exp(-sig*T*.9)*.42;
+      vec3 thin = mix(ramp(ts + .08), vec3(1.), .12)*1.1;
       vec3 body = mix(thin, deep, absorb*(.35 + .65*(1. - u_trans)));
       vec3 m = mcap(1, nt);
       vec3 goo = body*(.3 + .95*m) + ramp(ts + .22)*u_trans*.4*(1. - absorb)*(1. - nt.z*.3);   // light passing through the thin parts
+      goo += tint*tint*pow(clamp(T, 0., 1.5), 1.6)*u_trans*.2*(.55 + .45*nt.z);                    // inner glow where it is thick
       vec2 L = normalize(vec2(-.5, .7));
-      vec3 rv = vec3(2.*nt.z*nt.xy, 2.*nt.z*nt.z - 1.);
-      vec2 wc = rv.xy - L*.4, wr = vec2(dot(wc, L), dot(wc, vec2(-L.y, L.x)));
-      float win = (1. - smoothstep(.05, .2, abs(wr.x)))*(1. - smoothstep(.1, .3, abs(wr.y)));
-      float spec = pow(max(dot(nt, normalize(vec3(L*.45, 1.))), 0.), 220.);
-      goo += (win*.9 + spec*1.4 + .25*smoothstep(.75, 1., luma(m)))*u_gloss*mix(vec3(1.), u_pal[4], .35);
+      float rough = 1. - u_gloss;
+      float win = softbox(nt, L, .4, vec2(.05, .1), vec2(.2, .3), rough);
+      float spec = pow(max(dot(nt, normalize(vec3(L*.45, 1.))), 0.), mix(220., 60., rough));
+      float Fr = schlick(nt.z, .04);
+      goo += (win*.9 + spec*1.4*(1. - .5*rough) + .25*smoothstep(.75, 1., luma(m)))*u_gloss*mix(vec3(1.), u_pal[4], .35);
+      goo += chromeEnv(nt, u_gloss)*Fr*.55*(.4 + .6*u_gloss);                                       // grazing reflection round the rim of each bead
       float cover = 1. - exp(-T*7.);                                    // the meniscus is nearly clear: no hard edge
       col = mix(col0, goo, cover);
     }
     col *= 1. - .22*smoothstep(2.4, 1., x)*step(1., x);                // the plate is damp just around the goo
+    // the goo focuses a little light onto the plate beside it: a thin tinted caustic hugging its edge
+    col += ramp(.5 + sg*.1 + (bn - .5)*.3)*.16*u_trans*exp(-pow((x - 1.3)/.28, 2.))*step(1., x);
   } else if (u_mat == 4){                      // light — a real source: tight falloff, warm-white core, palette only tints it
-    float w = u_thick*1.4*pw;
+    float wv = .75 + .5*smoothstep(.2, 1., gm/max(u_kk, 1.));          // filament: the beam is a little fatter where the field is steep
+    float w = u_thick*1.4*pw*wv;
     float core = exp(-pow(d/w, 2.));
     float halo = .22/(1. + pow(d/(w*5.), 2.)) + .06*exp(-d/(w*24.));
     float pulse = .86 + .14*sin(length(p)*9. - u_time*3.*u_flow + atan(p.y, p.x)*2.);
     vec3 lc = mix(ramp(tc), vec3(1., .96, .9), .38);
     col = platec*.5 + lc*(core*1.1*pulse + halo*.5)*u_glow + u_pal[4]*core*core*.9*u_glow;
+    // a second, wider lobe in a shifted colour: the soft fringe round a bright tube, so the falloff has two scales instead of one
+    col += ramp(tc + .35)*.1*exp(-pow(d/(w*3.4), 2.))*u_glow;
+    // anamorphic streak: the line smears sideways across the frame, as through a cine lens. Taps are taken along the screen's horizontal.
+    {
+      vec2 hx = rotvi(vec2(1., 0.));
+      float st = 0.;
+      for (int i = 1; i <= 4; i++){
+        float o_ = float(i)*.035;
+        float d1 = abs(field(p + hx*o_))/gm, d2 = abs(field(p - hx*o_))/gm;
+        st += (exp(-pow(d1/w, 2.)) + exp(-pow(d2/w, 2.)))*exp(-float(i)*.55);
+      }
+      col += mix(lc, vec3(.7, .85, 1.), .55)*st*.045*u_glow;
+    }
     col += ramp(tc + .5)*.02*smoothstep(0., 1., abs(f))*(.5 + .5*cph)*u_amp;
     // the beam also falls on the satin plate as a soft reflection
     col += mcap(5, tiltN(normalize(vec3(-rotv(gp)*.02, 1.))))*lc*halo*.35*u_glow;
@@ -443,6 +560,9 @@ void main(){
       }
     }
     S *= min(1., .6/(length(S) + 1e-5));                                           // the disc's centre is singular: no slope steeper than this
+    // lingering foam: where the surface is steepest the crests break a little, more with the level and a flash on each beat; it drifts and fades
+    float ridge = smoothstep(.28, .55, length(S))*(.1 + .35*u_level + .5*u_beat);
+    foam += ridge*.45*(.4 + .6*vn2(p*38. + vec2(tf*.4, -tf*.3)));
     vec3 n = normalize(vec3(-rotv(S), 1.));
     vec3 nt = tiltN(n);
     // reflection: what the surface mirrors. A ring light round the lens (dark in its middle: that is the camera), a key lamp, and palette lamps.
@@ -466,8 +586,14 @@ void main(){
     float caus = clamp(1./max(.3, 1. - wb*H0*u_kk*u_kk*f*.12), .55, 1.8);        // the surface's curvature (its Laplacian is -k²h for a standing wave)
     vec3 body = u_pal[0]*1.04 + .012;
     float pl = luma(u_pal[0]);
-    vec3 floorc = body*mix(1., caus, mix(.5, .25, pl)) + ramp(tc + .1)*mix(.1, .03, pl)*u_glow*clamp(caus - 1., 0., 1.);
-    float Fr = .03 + .97*pow(1. - nt.z, 5.);
+    // depth: where the water is calm (near the nodal lines) it is shallow and clear; where it heaves it is deeper and takes on a cool tint
+    // (Beer-Lambert: each channel is absorbed at its own rate). Seen through the surface, the pattern below is refracted by its slope.
+    float dep = .25 + .75*smoothstep(.1, .9, af);
+    vec3 absW = mix(vec3(.55, .22, .12), 1. - clamp(u_pal[2], .1, .95), .35);
+    body *= mix(vec3(1.), exp(-absW*dep*1.6), .6);
+    float tcr = tc + dot(S, vec2(.7, .4))*5.;
+    vec3 floorc = body*mix(1., caus, mix(.5, .25, pl)) + ramp(tcr + .1)*mix(.1, .03, pl)*u_glow*clamp(caus - 1., 0., 1.);
+    float Fr = schlick(nt.z, .03);
     col = floorc*(1. - Fr) + refl + foam*vec3(1., .97, .93)*u_glow*.8;
   } else if (u_mat == 6){
     // Quartz: a vein of clear crystal along the nodal lines, with points growing out of it like a geode. The vein's width wanders and its
@@ -552,7 +678,7 @@ void main(){
     vec2 cc; float R, hh, ph;
     for (int l = 0; l < 3; l++){                                       // pass 1: every layer's shadows fall on the plate
       float fl = float(l), cs = u_bubSize*(l == 0 ? .13 : (l == 1 ? .21 : .36)), rise = (.022 + .03*fl)*u_flow, hgt = .07 + .13*fl;
-      float occ = l == 0 ? .3 : (l == 1 ? .22 : .13), blur = l == 1 ? 0. : (l == 0 ? .05 : .1);
+      float occ = l == 0 ? .3 : (l == 1 ? .22 : .13), blur = l == 1 ? 0. : (l == 0 ? .02 : .04);
       vec2 ss = p/cs + vec2(fl*13.7, -mod(u_time*rise/cs, 1024.)) - L2*hgt/cs, is_ = floor(ss);
       float sh = 0., caus = 0.;
       for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){
@@ -569,7 +695,7 @@ void main(){
     }
     for (int l = 0; l < 3; l++){                                       // pass 2: the bubbles, far layer to near
       float fl = float(l), cs = u_bubSize*(l == 0 ? .13 : (l == 1 ? .21 : .36)), rise = (.022 + .03*fl)*u_flow;
-      float occ = l == 0 ? .3 : (l == 1 ? .22 : .13), blur = l == 1 ? 0. : (l == 0 ? .05 : .1);
+      float occ = l == 0 ? .3 : (l == 1 ? .22 : .13), blur = l == 1 ? 0. : (l == 0 ? .02 : .04);
       vec2 sp = p/cs + vec2(fl*13.7, -mod(u_time*rise/cs, 1024.)), ip = floor(sp);
       for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){
         vec2 cell = ip + vec2(float(i), float(j));
@@ -582,25 +708,38 @@ void main(){
         if (R < .02) continue;
         vec2 dq = sp - cc; float wb = .045*sin(ph*2.3);
         vec2 q = dq*vec2(1. + wb, 1. - wb)/R;                          // the skin breathes as it floats
-        float r = length(q), ew = 1.5*pw/(cs*R) + blur;                // edge: anti-aliasing plus depth of field
+        float r = length(q), ew = max(1.5*pw, 1.25*pu)/(cs*R) + blur;                // edge: anti-aliasing plus depth of field
         float cov = 1. - smoothstep(1. - ew, 1. + ew, r);
         if (cov <= 0.) continue;
         vec2 qq = q*min(1., .995/max(r, 1e-4));
         vec3 n = vec3(qq, sqrt(max(1. - dot(qq, qq), 0.))); n.xy = rotv(n.xy); n = tiltN(n);
-        float fres = pow(1. - n.z, 2.);
-        float th = .4 + .3*(1. - qq.y) + .4*vn2(qq*2.2 + hh*20. + vec2(tf*.2, -tf*.15)) + .15*vn2(qq*5. - tf*.3);
-        th /= .45 + .55*max(n.z, .2);                                  // the path through the skin lengthens toward the rim
-        vec3 film = mix(.5 + .5*cos(6.2832*(th*1.4 + vec3(0., .33, .67))), ramp(th), .4*(1. - u_prism));   // interference colour
+        float rim = pow(1. - n.z, 2.);
+        float fres = schlick(n.z, .02);
+        // Film thickness. A real film drains downward (thin and pale at the top, thicker and more banded lower down) and is stirred by slow
+        // convection, so the colour swirls across the whole bubble in flowing bands, not just round the edge.
+        vec2 sw = vec2(vn2(qq*1.6 + hh*20. + vec2(tf*.12, -tf*.09)), vn2(qq*1.6 + hh*31. + vec2(-tf*.1, tf*.11))) - .5;
+        float th = .55 + .55*(.5 - .5*qq.y) + 1.1*vn2(qq*2.4 + sw*1.8 + hh*20.) + .1*(1. - rim)*vn2(qq*5. + sw*3. - tf*.2);   // fine detail only toward the middle: at the rim it would crinkle the outline
+        th *= .75 + .25/max(n.z, .25);                                 // the path through the skin lengthens toward the rim
+        vec3 film = .5 + .5*cos(6.2832*(th*1.15 + vec3(0., .33, .67)));   // thin-film interference colour
+        film = mix(vec3(luma(film)), film, 1.3);                       // a little more saturated: real films are vivid
+        film = mix(film, ramp(th), .4*(1. - u_prism));
         vec3 rv = vec3(2.*n.z*n.xy, 2.*n.z*n.z - 1.);                  // reflected view ray
-        vec2 w1c = rv.xy - vec2(-.36, .42), w2c = rv.xy - vec2(.42, -.34);
-        float win = (1. - smoothstep(.07, .15, abs(w1c.x)))*(1. - smoothstep(.09, .19, abs(w1c.y)))*.85
-                  + (1. - smoothstep(.02, .07, length(w2c)))*.55;       // a softbox and a small lamp
-        float skin = exp(-pow((r - .975)/.035, 2.));                   // the skin seen edge-on: a fine line
-        // clear: the skin only tints what is behind it (including bubbles further back); toward the rim it darkens a little
-        vec3 bub = col*mix(vec3(1.), .5 + .55*film, min(fres*1.05*(.7 + .3*u_glow), 1.))*(1. - .2*fres);
-        bub += (film*.6 + .4)*fres*fres*.24*u_glow + win*(.5 + .5*u_gloss)*(1. - blur*4.);
+        // What the bubble mirrors: a big soft rounded window (the key), the room's second, fainter and inverted image on the far side,
+        // and a pin-point lamp. Their edges are soft in angle, not in pixels, so they stay clean at any export size.
+        float w1 = 1. - smoothstep(-.03, .07, sdRBox(rv.xy - vec2(-.34, .40), vec2(.2, .14), .08));
+        float w2 = (1. - smoothstep(-.03, .09, sdRBox(rv.xy - vec2(.30, -.34), vec2(.16, .1), .06)))*.3;
+        float lamp = 1. - smoothstep(0., .03, length(rv.xy - vec2(.42, -.34)) - .015);
+        float win = w1*.7 + w2 + lamp*.7;
+        float skin = exp(-pow((r - .975)/.03, 2.));                    // the skin seen edge-on: a fine line
+        // clear: the skin only tints what is behind it (including bubbles further back); film colour is faint head-on and strong toward the rim
+        float tw = min((.12 + .88*rim)*(.55 + .45*u_prism)*(.7 + .3*u_glow), 1.);
+        vec3 bub = col*mix(vec3(1.), .55 + .6*film, tw)*(1. - .18*rim);
+        bub += film*(.04 + .3*rim*rim)*u_glow*.9;                      // the interference light the film adds
+        bub += win*(.55 + .5*u_gloss)*(1. - blur*2.);
         bub += chromeEnv(n, u_gloss)*fres*.05;
-        bub = mix(bub, bub*(.72 + .25*film), skin*.6);
+        float lit = max(dot(normalize(n.xy + 1e-4), normalize(vec2(-.5, .7))), 0.);
+        bub = mix(bub, bub*(.7 + .25*film), skin*.55);                 // a crisp, slightly dark outline...
+        bub += skin*lit*(.18 + .25*u_gloss);                           // ...with the lit side of the rim catching the light
         col = mix(col, bub, cov*(l == 0 ? .8 : 1.));
       }
     }
@@ -614,3 +753,7 @@ void main(){
   o = vec4(col, 1.);
 }`;
 
+const FS_OVERLAY = GLSL_HEAD + `
+in vec2 v_uv; out vec4 o;
+uniform sampler2D u_ov;
+void main(){ o = texture(u_ov, v_uv); }`;

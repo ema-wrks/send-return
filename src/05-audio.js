@@ -234,89 +234,125 @@ $('btn-mic').addEventListener('click', toggleMic);
 $('btn-loop').addEventListener('click', () => { AU.loop = !AU.loop; $('btn-loop').classList.toggle('active', AU.loop); if (AU.node) AU.node.loop = AU.loop; });
 
 /* ---- Recording: canvas + the track, at the chosen ratio and export size ----
-   Stop always finishes: if the encoder already died (it can, at 4K or with some codecs) we save what was captured instead of
-   calling stop() on a dead recorder (that threw, so nothing saved and the button stuck on 'stop & save').
-   A timed length (30 s / 1 min / 3 min) counts down on the button and saves itself. */
+   Every recording owns its recorder, its chunk list and its name, so a recorder that is slow to wind down (the encoder can take many
+   seconds to flush at 4K) can never write into the NEXT recording. (It used to share one global chunk list: a leftover recorder's
+   fragments were spliced into the next file, which then began mid-stream and would not open.)
+   Stop waits for the encoder to flush, then saves; if it never answers we save what was captured. A timed length (30 s / 1 min / 3 min)
+   counts down on the button and saves itself. */
 const REC_LENS = [{ n: 'manual', s: 0 }, { n: '30 s', s: 30 }, { n: '1 min', s: 60 }, { n: '3 min', s: 180 }];
-let rec = null, recChunks = [], recPrevOut = null, recTimer = 0, recT0 = 0, recDone = false, recMime = '', recName = '', recSink = null, recStarting = false;
+let rec = null, recPrevOut = null, recTimer = 0, recT0 = 0, recStarting = false;
+const recLive = new Set();                                              // file names of takes still being written (never swept away by the next take)
 function recLabel(t) { return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); }
-/* The video streams to a file in the browser's private storage (OPFS) as it records, instead of piling up in memory:
+/* Each take streams to its own file in the browser's private storage (OPFS) as it records, instead of piling up in memory:
    long or 4K takes held in RAM made Safari kill and reload the tab. Falls back to memory where OPFS writing is missing.
-   The last take's file is kept until the next recording starts, so its download can finish. */
+   Older takes' files are swept when a new take starts, so their downloads have time to finish; a file still being written is left alone. */
 async function openRecSink(name) {
   try {
     if (!navigator.storage || !navigator.storage.getDirectory) return null;
     const dir = await navigator.storage.getDirectory();
     const old = [];
-    for await (const n of dir.keys()) if (n.startsWith('rec-')) old.push(n);
+    for await (const n of dir.keys()) if (n.startsWith('rec-') && !recLive.has(n.slice(4))) old.push(n);
     for (const n of old) await dir.removeEntry(n).catch(() => {});
     const handle = await dir.getFileHandle('rec-' + name, { create: true });
     if (!handle.createWritable) return null;
     return { handle, writable: await handle.createWritable(), chain: Promise.resolve(), failed: false };
   } catch (e) { console.warn('recording to memory (no file storage):', e); return null; }
 }
-async function finishRec(note) {
-  if (recDone) return; recDone = true;
-  clearInterval(recTimer);
-  const btn = $('btn-rec'), sink = recSink; recSink = null;
-  btn.textContent = 'saving…';
-  let saved = false;
+// does the file look like the start of a real one? (mp4 begins 'ftyp', webm with the EBML header) — otherwise warn, still save
+async function recLooksValid(blob, mime) {
+  try {
+    const h = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+    if (/mp4/.test(mime)) return String.fromCharCode(h[4], h[5], h[6], h[7]) === 'ftyp';
+    return h[0] === 0x1A && h[1] === 0x45 && h[2] === 0xDF && h[3] === 0xA3;
+  } catch (_) { return true; }
+}
+async function finishRec(r, note) {
+  if (!r || r._done) return; r._done = true;
+  clearInterval(recTimer); clearTimeout(r._fallback);
+  r.ondataavailable = null; r.onstop = null; r.onerror = null;          // nothing more from this recorder may touch anything
+  if (r._raf) cancelAnimationFrame(r._raf);
+  try { if (r.state !== 'inactive') r.stop(); } catch (_) {}
+  r._stream.getVideoTracks().forEach(t => t.stop());                     // end the canvas capture (the shared audio track stays alive for the next take)
+  const btn = $('btn-rec');
+  if (r === rec) { rec = null; outOverride = recPrevOut; resize(true); clearTargets(); btn.textContent = 'record video'; btn.classList.remove('rec'); }
+  let blob = null; const sink = r._sink;
   if (sink) {
-    try { await sink.chain; await sink.writable.close(); const f = await sink.handle.getFile(); if (f.size) { download(f, recName); saved = true; } }
+    try { await sink.chain; await sink.writable.close(); const f = await sink.handle.getFile(); if (f.size) blob = f; }
     catch (e) { console.error('could not finish the recording file', e); }
   }
-  if (!saved && recChunks.length) { download(new Blob(recChunks, { type: recMime || 'video/webm' }), recName); saved = true; }
-  toast(saved ? (note || 'video saved') : (note || 'recording failed: the browser produced no video'));
-  rec = null; recChunks = []; outOverride = recPrevOut; resize(true); clearTargets();
-  btn.textContent = 'record video'; btn.classList.remove('rec');
+  if (!blob && r._chunks.length) blob = new Blob(r._chunks, { type: r._mime || 'video/webm' });
+  recLive.delete(r._name);
+  if (blob) {
+    const ok = await recLooksValid(blob, r._mime);
+    download(blob, r._name);
+    toast(ok ? (note || 'video saved') : 'video saved, but its header looks wrong: try another browser or length');
+  } else toast(note || 'recording failed: the browser produced no video');
 }
 function stopRecord() {
-  if (!rec) return;
-  if (rec.state === 'inactive') { finishRec(); return; }
-  try { rec.requestData(); } catch (_) {}
-  try { rec.stop(); } catch (_) { finishRec(); }
-  setTimeout(() => { if (!recDone) finishRec(); }, 4000);         // belt and braces: never leave the button stuck
+  const r = rec; if (!r || r._stopping) return; r._stopping = true;
+  const btn = $('btn-rec'); btn.textContent = 'saving…';
+  if (r.state === 'inactive') { finishRec(r); return; }
+  r.onstop = () => finishRec(r);                                         // the encoder says it has flushed: now the file is complete
+  try { r.requestData(); } catch (_) {}
+  try { r.stop(); } catch (_) { finishRec(r); return; }
+  r._fallback = setTimeout(() => finishRec(r, 'saved what was captured (the encoder did not finish)'), 30000);   // a 4K flush can take a while: never cut it short, never hang either
 }
 async function toggleRecord() {
   const btn = $('btn-rec');
   if (rec) { stopRecord(); return; }
-  if (recStarting || recSink) return;
+  if (recStarting) return;
   if (!canvas.captureStream || !window.MediaRecorder) { btn.textContent = 'not supported'; return; }
   recPrevOut = outOverride;
-  if (S.outRes > 0) { outOverride = pxFor(S.ratio, OUTRES[S.outRes].v); resize(true); }
-  const big = W * H > 2600000;                                     // 4K: 30 fps keeps the encoder up
-  const stream = canvas.captureStream(big ? 30 : 60);
-  if (AU.recDest) AU.recDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
-  const types = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
-  recMime = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
-  const ext = recMime.startsWith('video/mp4') ? 'mp4' : 'webm';
-  try {
-    rec = new MediaRecorder(stream, recMime ? { mimeType: recMime, videoBitsPerSecond: clamp(W * H * 5, 8e6, 40e6) } : {});
-  } catch (e) {
-    try { rec = new MediaRecorder(stream); recMime = rec.mimeType || 'video/webm'; } catch (e2) { outOverride = recPrevOut; resize(true); toast('this browser cannot record the canvas'); return; }
+  const tgt = S.outRes > 0 ? pxFor(S.ratio, OUTRES[S.outRes].v) : { w: W, h: H };       // the size of the file
+  const k = S.ss ? ssFactor(tgt) : 1;                                // 2x smoothing: render double size, average each frame down before encoding
+  if (S.outRes > 0 || k > 1) { outOverride = k > 1 ? { w: tgt.w * k, h: tgt.h * k } : tgt; resize(true); }
+  const big = tgt.w * tgt.h > 2600000, fps = (big || k > 1) ? 30 : 60;   // 4K, or a double-size render: 30 fps keeps the machine and the encoder up
+  let src = canvas, raf = 0;
+  if (k > 1) {
+    src = document.createElement('canvas'); src.width = tgt.w; src.height = tgt.h;
+    const x = src.getContext('2d', { alpha: false }); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    const pump = () => { x.drawImage(canvas, 0, 0, tgt.w, tgt.h); raf = requestAnimationFrame(pump); };
+    pump();
   }
-  recChunks = []; recDone = false;
+  const stream = src.captureStream(fps);
+  stream.getVideoTracks().forEach(t => { try { t.contentHint = 'detail'; } catch (_) {} });   // tell the encoder this is fine detail, not motion: keep the sharpness
+  if (AU.recDest) AU.recDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const types = S.recCodec === 1 ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4']
+                                  : ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  // Bitrate: grain, particles and thin film are the hardest thing for a live encoder (every frame is new fine detail). About 0.28 bits per
+  // pixel per frame keeps them clean: ~35 Mbps at 1080p60, ~70 Mbps at 4K30. (It used to ask for 10 Mbps at 1080p, which blocked up badly.)
+  let mime = types.find(t => MediaRecorder.isTypeSupported(t)) || '', r;
+  try {
+    r = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: clamp(tgt.w * tgt.h * fps * 0.28, 16e6, 110e6) } : {});
+  } catch (e) {
+    try { r = new MediaRecorder(stream); mime = r.mimeType || 'video/webm'; } catch (e2) { if (raf) cancelAnimationFrame(raf); stream.getVideoTracks().forEach(t => t.stop()); outOverride = recPrevOut; resize(true); toast('this browser cannot record the canvas'); return; }
+  }
+  const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   const len = REC_LENS[S.recLen || 0].s;
-  recName = 'send-return_' + RATIOS[S.ratio].n.replace(':', 'x') + '_' + W + 'x' + H + (len ? '_' + len + 's' : '') + '_' + stamp() + '.' + ext;
+  r._raf = raf; r._chunks = []; r._stream = stream; r._mime = mime; r._done = false; r._stopping = false; r._sink = null;
+  r._name = 'send-return_' + RATIOS[S.ratio].n.replace(':', 'x') + '_' + tgt.w + 'x' + tgt.h + (len ? '_' + len + 's' : '') + '_' + stamp() + '.' + ext;
   recStarting = true; btn.textContent = 'starting…';
-  const sink = recSink = await openRecSink(recName);
+  const sink = await openRecSink(r._name);
   recStarting = false;
-  rec.ondataavailable = (e) => {
+  r._sink = sink; if (sink) recLive.add(r._name);
+  r.ondataavailable = (e) => {
     if (!e.data || !e.data.size) return;
-    if (!sink) { recChunks.push(e.data); return; }
+    if (!sink) { r._chunks.push(e.data); return; }
     const d = e.data;
     sink.chain = sink.chain.then(() => sink.failed ? null : sink.writable.write(d)).catch((err) => {
       if (sink.failed) return; sink.failed = true;
       console.error('recording file write failed', err);
       toast('recording stopped: could not write to disk (' + (err.name || 'error') + ') · saved what was captured');
-      stopRecord();
+      if (rec === r) stopRecord();
     });
   };
-  rec.onstop = () => finishRec();
-  rec.onerror = (e) => { console.error('recorder error', e.error || e); stopRecord(); toast('recording stopped: ' + ((e.error && e.error.name) || 'encoder error') + ' · saved what was captured'); };
-  rec.start(500); recT0 = performance.now();
+  r.onstop = () => finishRec(r);
+  r.onerror = (e) => { console.error('recorder error', e.error || e); if (rec === r) stopRecord(); toast('recording stopped: ' + ((e.error && e.error.name) || 'encoder error') + ' · saved what was captured'); };
+  rec = r; r.start(500); recT0 = performance.now();
+  if (S.recCodec === 1 && !/vp9/.test(mime)) toast('this browser cannot record vp9: recording as ' + ext);
   btn.classList.add('rec');
   const tick = () => {
+    if (r._stopping) return;
     const el = (performance.now() - recT0) / 1000;
     btn.textContent = len ? 'stop & save · ' + recLabel(Math.max(0, len - el)) : 'stop & save · ' + recLabel(el);
     if (len && el >= len) stopRecord();
