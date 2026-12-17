@@ -2,14 +2,33 @@
    normals are analytic (no screen-space derivatives), so nothing is quantised to pixels. ---- */
 const GLSL_MC = `
 uniform sampler2D u_mc;
+uniform float u_mcT;          // texels across one atlas tile (the atlas is mipmapped)
 uniform float u_rot, u_tilt, u_envmix;
-vec3 mcap(int t, vec3 n){
+// g = how far the normal's xy moves per screen pixel. The mip level comes from it (a 10 px bead reads a small, pre-filtered copy of the
+// sphere instead of skipping across the full-size one, which is what stair-stepped and shimmered), and it is computed from the sprite
+// size or the surface, never from screen derivatives (most lookups sit inside per-pixel branches, where derivatives are undefined).
+// Near the coarser levels the lookup is kept half a texel inside its tile, so neighbouring tiles never bleed in.
+vec3 mcapG(int t, vec3 n, float g){
   vec2 uv = n.xy; float l = length(uv); if (l > 0.97) uv *= 0.97/l;
   uv = uv*0.5 + 0.5;
+  float lod = clamp(log2(max(g*.5*u_mcT, 1.)), 0., max(log2(u_mcT) - 2., 0.));
+  float m = (exp2(ceil(lod))*.5 + .5)/u_mcT;
+  uv = clamp(uv, m, 1. - m);
   vec2 o = vec2(float(t - 4*(t/4)), float(1 - t/4));
-  return textureLod(u_mc, (o + uv)/vec2(4., 2.), 0.).rgb;
+  return textureLod(u_mc, (o + uv)/vec2(4., 2.), lod).rgb;
+}
+// full-resolution lookup, for surfaces whose normal barely changes across a pixel (the plate, flat facets, flakes): the same as mcapG
+// at level 0 (where the tile clamp is a no-op), without its arithmetic, which adds up in quartz's loops
+vec3 mcap(int t, vec3 n){
+  vec2 uv = n.xy; float l = length(uv); if (l > 0.97) uv *= 0.97/l;
+  vec2 o = vec2(float(t - 4*(t/4)), float(1 - t/4));
+  return textureLod(u_mc, (o + uv*0.5 + 0.5)/vec2(4., 2.), 0.).rgb;
 }
 // chrome: dark cinematic strips <-> pale studio with black flags (envmix); low gloss falls back to satin silver
+vec3 chromeEnvG(vec3 n, float gloss, float g){
+  vec3 sharp = mix(mcapG(0, n, g), mcapG(6, n, g), u_envmix);
+  return mix(mcapG(7, n, g), sharp, smoothstep(0., .55, gloss));
+}
 vec3 chromeEnv(vec3 n, float gloss){
   vec3 sharp = mix(mcap(0, n), mcap(6, n), u_envmix);
   return mix(mcap(7, n), sharp, smoothstep(0., .55, gloss));
@@ -36,9 +55,11 @@ uniform sampler2D u_state, u_orient;
 uniform int u_S, u_kind;     // kind 0 sand, 1 glitter
 uniform mat3 u_Hinv;
 uniform float u_psz, u_sparkle, u_phase, u_rock, u_bwob, u_dtv, u_fine;
+uniform float u_pmax;        // the largest bug sprite, px (480 at 1x; scaled with supersampling so nothing changes size)
 uniform vec3 u_pal[5];
-out vec3 v_alb; out float v_a, v_k, v_lit, v_th; out vec2 v_rn, v_tilt;
+out vec3 v_alb; out float v_a, v_k, v_lit, v_th, v_ps; out vec2 v_rn, v_tilt;
 void main(){
+  float ps;                  // the sprite size, px: the fragment shader needs it for edge width and mip level
   ivec2 id = ivec2(gl_VertexID % u_S, gl_VertexID / u_S);
   vec4 s = texelFetch(u_state, id, 0);
   vec3 h = u_Hinv*vec3(s.xy, 1.);
@@ -51,13 +72,13 @@ void main(){
   v_rn = vec2(rn, rn2); v_k = float(u_kind); v_tilt = vec2(0.); v_th = 0.;
   if (u_kind == 0){
     v_alb = base*(0.72 + 0.5*rn2); v_a = mix(0.45, 0.97, settled); v_lit = 1.;
-    gl_PointSize = u_psz*persp*(0.8 + 0.5*rn2)*1.25;     // the sprite is 1.25x the grain so its contact shadow fits
+    ps = u_psz*persp*(0.8 + 0.5*rn2)*1.25;     // the sprite is 1.25x the grain so its contact shadow fits
   } else if (u_kind == 1){
     v_alb = mix(base, vec3(1.), 0.25); v_a = 1.; v_lit = 0.3 + 0.7*settled;
-    gl_PointSize = u_psz*persp*(1.0 + rn2*1.4 + u_sparkle*0.8);
+    ps = u_psz*persp*(1.0 + rn2*1.4 + u_sparkle*0.8);
   } else if (u_kind == 2){                             // chrome droplets: mostly small, a few fat ones
     v_alb = mix(vec3(1.), base, .12); v_a = 1.; v_lit = 1.;
-    gl_PointSize = u_psz*persp*(.5 + 6.5*rn2*rn2*rn2)*1.35;   // a spread from fine beads to fat pearls; the sprite is 1.35x the bead so its shadow fits
+    ps = u_psz*persp*(.5 + 6.5*rn2*rn2*rn2)*1.35;   // a spread from fine beads to fat pearls; the sprite is 1.35x the bead so its shadow fits
   } else if (u_kind == 5){                             // bugs: organic bodies, fine to very large, stretched along their own motion
     float spd = length(s.zw);
     float h5 = hash21(vec2(rn2*13.1, rn*2.9));
@@ -69,7 +90,7 @@ void main(){
     float ang = spd > 1e-6 ? atan(s.w, s.z) : rn*6.2832;               // the motion is smooth now, so even a slow bug's heading is steady
     v_tilt = vec2(cos(ang), sin(ang));
     v_a = stretch; v_alb = mix(vec3(1.), base, .22); v_lit = rn2*rn2*rn2;
-    gl_PointSize = min(u_psz*persp*(.4 + 10.5*rn2*rn2*rn2)*1.72*max(1., .55*stretch + .45), 480.);     // the sprite grows with the stretch so a long blob still fits
+    ps = min(u_psz*persp*(.4 + 10.5*rn2*rn2*rn2)*1.72*max(1., .55*stretch + .45), u_pmax);     // the sprite grows with the stretch so a long blob still fits
   } else {                                             // mirrored glass tiles
     // a tile's lean: a random propping that turns with the tile (most lie nearly flat), its own rocking — each tile on its own rhythm,
     // hardest where the plate moves most — the plate's slope under it, its skid, and a hop when a beat throws it
@@ -83,17 +104,19 @@ void main(){
     // confetti: tiny foil pieces flutter, each on its own rhythm, so they flash in turn as they catch the lamps; a hop tumbles them
     v_tilt += u_fine*(.5*vec2(sin(u_phase*(.3 + .5*rn) + rn2*6.2832), sin(u_phase*(.25 + .45*rn2) + rn*6.2832)) + hop*.8*vec2(cos(rn*40.), sin(rn*40.)));
     v_alb = base; v_a = hop; v_lit = 1.; v_th = ori.x;
-    gl_PointSize = u_psz*persp*(.85 + .35*hash21(vec2(rn*3.1, rn2*5.7)))*2.5*(1. + .25*hop);   // a tile is ~0.4 of its sprite; the rest holds the edge face and shadow
+    ps = u_psz*persp*(.85 + .35*hash21(vec2(rn*3.1, rn2*5.7)))*2.5*(1. + .25*hop);   // a tile is ~0.4 of its sprite; the rest holds the edge face and shadow
   }
+  gl_PointSize = ps; v_ps = ps;
 }`;
 
 const FS_PARTICLE = GLSL_HEAD + GLSL_MC + `
-in vec3 v_alb; in float v_a, v_k, v_lit, v_th; in vec2 v_rn, v_tilt;
+in vec3 v_alb; in float v_a, v_k, v_lit, v_th, v_ps; in vec2 v_rn, v_tilt;
 uniform float u_time, u_sparkle, u_glow, u_gloss, u_pnorm, u_prism, u_psz, u_bwob, u_shard, u_fine, u_phase;
 uniform int u_pass;          // mirror tiles draw in two passes: 0 every shadow, then 1 every tile, so a pile reads as a stack
 uniform vec3 u_pal[5];
 uniform sampler2D u_dens;    // liquid metal: the pooling density buffer (u_pthr <= 0 means no pooling)
 uniform vec2 u_dinv;         // 1 / screen size, to look the buffer up from a fragment
+uniform vec2 u_fco;          // where this framebuffer sits in the frame, px (non-zero only for a supersampled tile)
 uniform float u_pthr;
 vec3 rampP(float t){
   t = fract(t)*3.;
@@ -137,6 +160,8 @@ out vec4 o;
 void main(){
   vec2 c = gl_PointCoord*2. - 1.; c.y = -c.y;
   float r2 = dot(c, c);
+  // a soft shadow can run past its square sprite, which cut it off in a hard straight line: fade it out over the sprite's outer rim instead
+  float sprw = 1. - smoothstep(.86, 1., max(abs(c.x), abs(c.y)));
   if (v_k > 3.5){
     // A bug: an organic body of black lacquer. A smooth, lopsided outline (more irregular as it gets bigger) that slowly reshapes itself,
     // stretched along its own motion with a teardrop tail, and thinner as it stretches (it keeps its volume).
@@ -157,15 +182,18 @@ void main(){
     float dc, ds; vec2 dq;
     DROPD(q0 - vec2(.08, -.11), dc, dq)
     DROPD(q0 - vec2(.24, -.33)*(.8 + .2*stretch), ds, dq)
-    float sh = max((1. - smoothstep(.92, 1.14, dc))*.62, (1. - smoothstep(.25, 1.3, ds))*.4);
-    if (d <= 1.){
+    float sh = max((1. - smoothstep(.92, 1.14, dc))*.62, (1. - smoothstep(.25, 1.3, ds))*.4)*sprw;
+    // the body's edge: .07 wide (as designed) unless that is under ~1.25 px, then a pixel-wide ramp round the same mid-line. fwidth is
+    // taken here, before any per-pixel branch (v_k is the same over the whole sprite), and doubles as how fast the normal turns per px.
+    float fwd = max(fwidth(d), 1e-4), aw = max(.07, 1.25*fwd);
+    if (d <= .965 + aw*.5){
       float rr = length(nq);
       // a convex dome with a couple of soft swells drifting over it, like a skin over something moving underneath
       vec2 nl = vec2(nq.x/stretch, nq.y)*.95;
       nl += .11*(.4 + .6*u_bwob)*vec2(sin(nq.x*3.1 + h3*6.28 + tt*.8), sin(nq.y*2.7 + h5*6.28 - tt*.6))*(1. - rr);
       vec3 n = normalize(vec3(dirS*nl.x + perp*nl.y, sqrt(max(1. - dot(nl, nl), .04))));
       float fres = schlick(n.z, .04);
-      vec3 env = chromeEnv(tiltN(n), 1.);
+      vec3 env = chromeEnvG(tiltN(n), 1., fwd);
       vec3 shell = vec3(.012) + v_alb*.02;                                                // black lacquer whatever the ground colour
       vec3 irid = rampP(.62 + .5*(1. - n.z) + .15*v_rn.x)*fres*.95*u_prism;                 // a shell flashes blue-green-violet toward its rim
       // elytra shimmer: a slow band of thin-film colour that travels across the wing cases as the body turns and crawls (it follows the view angle)
@@ -179,7 +207,7 @@ void main(){
       vec3 col = shell + env*(.2 + 1.5*fres)*(.55 + .7*u_gloss) + irid + (win + sheen + back)*u_gloss*vec3(1., .98, .95) + rimL*mix(vec3(.75, .85, 1.), u_pal[4], .5);
       col *= 1. - .35*smoothstep(.85, 1., rr);
       // the soft edge of the body sits over its own shadow, not over the bare plate (that showed as a pale outline)
-      float a = 1. - smoothstep(.93, 1., d), A = a + sh*(1. - a);
+      float a = 1. - smoothstep(.965 - aw*.5, .965 + aw*.5, d), A = a + sh*(1. - a);
       o = vec4(col*a/max(A, 1e-4), A);
     } else {
       if (sh <= .01) discard;
@@ -200,7 +228,7 @@ void main(){
       // shadows, all drawn before any tile: the higher it sits (leaning, or mid-hop) the further and softer it falls
       float lift = min(.6 + length(tl)*2. + hop*1.2, 2.2);
       vec2 sv = planeAB(c - vec2(.2, -.28)*lift, n, ax, bx);
-      float al = (.4 - .15*hop)*(1. - .85*u_fine)*smoothstep(-.14 - .1*hop, .05, shapeE(sv, hx, hy, rn, rn2, en));   // foil barely shadows
+      float al = (.4 - .15*hop)*(1. - .85*u_fine)*smoothstep(-.14 - .1*hop, .05, shapeE(sv, hx, hy, rn, rn2, en))*sprw;   // foil barely shadows
       if (al <= 0.) discard;
       o = vec4(0., 0., 0., al);
     } else {
@@ -213,7 +241,8 @@ void main(){
         if (e > 0. && e < bw) nn += (en.x*ax + en.y*bx)*.75*(1. - e/bw)*(1. - u_fine);   // the chamfer turns the surface toward the edge: it catches the lamps first
         nn = normalize(nn);
         vec3 col = mirrorEnv(nn)*mix(vec3(1.), (.35 + v_alb*1.3)*.5, .75*u_fine);        // confetti is faintly tinted foil, quiet until it catches a lamp
-        col += .3*(1. - smoothstep(0., .012, e))*(1. - u_fine);                          // the arris of a thick tile is a hairline of light
+        float hw = max(.012, fw);                                                         // under a pixel wide: spread it over one, same total light
+        col += .3*(.012/hw)*(1. - smoothstep(0., hw, e))*(1. - u_fine);                  // the arris of a thick tile is a hairline of light
         // the bevel: a thin polished chamfer that lights up on the sides facing the key lamp, like cut glass
         if (e > 0. && e < bw){
           float facing = max(dot(normalize(en.x*ax.xy + en.y*bx.xy + 1e-5), normalize(vec2(-.5, .7))), 0.);
@@ -237,33 +266,37 @@ void main(){
   } else if (v_k > 1.5){
     // a bead of mercury: a little mirror sphere in the same studio, with a soft shadow on the plate (none where a pool already covers the ground)
     vec2 cs = c/.74;
-    float rs = dot(cs, cs);
-    if (rs <= 1.){
-      vec3 n = vec3(cs, sqrt(1. - rs)); n.xy = rotv(n.xy);
-      o = vec4(chromeEnv(tiltN(n), u_gloss)*v_alb*(.9 + .3*u_gloss), smoothstep(1., .88, sqrt(rs)));
+    float rs = dot(cs, cs), r = sqrt(rs);
+    float pw = 2./(.74*v_ps), aw = max(.12, 1.25*pw);    // one pixel in sphere units; the rim fade (.88-1) widens only when under ~1.25 px
+    if (r <= .94 + aw*.5){
+      vec2 cn = cs*min(1., .999/max(r, 1e-4));
+      vec3 n = vec3(cn, sqrt(1. - dot(cn, cn))); n.xy = rotv(n.xy);
+      o = vec4(chromeEnvG(tiltN(n), u_gloss, pw)*v_alb*(.9 + .3*u_gloss), smoothstep(.94 + aw*.5, .94 - aw*.5, r));
     } else {
-      float sh = 1. - smoothstep(.15, 1., length((cs - vec2(.16, -.22))/.95));
+      float sh = (1. - smoothstep(.15, 1., length((cs - vec2(.16, -.22))/.95)))*sprw;
       if (sh <= 0.) discard;
-      float pa = u_pthr > 0. ? smoothstep(u_pthr - .07, u_pthr + .07, textureLod(u_dens, gl_FragCoord.xy*u_dinv, 0.).r) : 0.;
+      float pa = u_pthr > 0. ? smoothstep(u_pthr - .07, u_pthr + .07, textureLod(u_dens, (gl_FragCoord.xy + u_fco)*u_dinv, 0.).r) : 0.;
       o = vec4(0., 0., 0., sh*.42*(1. - pa));
     }
   } else if (v_k < .5){
     // a grain is a little rough sphere lit by the baked studio, resting on the plate with a small contact shadow;
     // now and then one catches the key lamp with a glint. (The sprite is drawn larger than the grain so the shadow fits.)
-    vec2 cs = c/.8; float rs = dot(cs, cs);
-    if (rs > 1.){
-      float sh = 1. - smoothstep(.2, 1.4, length((cs - vec2(.14, -.2))/.95));
+    vec2 cs = c/.8; float rs = dot(cs, cs), r = sqrt(rs);
+    float pw = 2./(.8*v_ps), aw = max(.18, 1.25*pw);     // one pixel in grain units; the rim fade (.82-1) widens only when under ~1.25 px
+    if (r > .91 + aw*.5){
+      float sh = (1. - smoothstep(.2, 1.4, length((cs - vec2(.14, -.2))/.95)))*sprw;
       if (sh <= 0.) discard;
       o = vec4(0., 0., 0., sh*.3*v_a);
     } else {
-      vec3 n = vec3(cs, sqrt(1. - rs));
+      vec2 cn = cs*min(1., .999/max(r, 1e-4));
+      vec3 n = vec3(cn, sqrt(1. - dot(cn, cn)));
       n.xy = rotv(n.xy);
       vec3 nt = tiltN(n);
-      vec3 m = mcap(3, nt);
+      vec3 m = mcapG(3, nt, pw);
       vec3 col = v_alb*m*1.3;
       float glint = step(.88, v_rn.x)*pow(max(dot(nt, normalize(vec3(-.35, .45, 1.))), 0.), 70.)*u_gloss;
       col += glint*.9;
-      o = vec4(col, v_a*smoothstep(1., .82, sqrt(rs)));
+      o = vec4(col, v_a*smoothstep(.91 + aw*.5, .91 - aw*.5, r));
     }
   } else {
     // a flake is a tiny mirror whose facet rolls with the vibration; it only lights when it faces a softbox
@@ -272,7 +305,8 @@ void main(){
     vec3 m = mcap(4, tiltN(normalize(vec3(rotv(tv), 0.9))));
     float a2 = v_rn.y*6.2832, ca = cos(a2), sa = sin(a2);
     vec2 q = vec2(ca*c.x - sa*c.y, sa*c.x + ca*c.y);
-    float body = 1. - smoothstep(.62, .95, max(abs(q.x), abs(q.y)));
+    float bw = max(.33, 1.25*2./v_ps);                                       // the flake's edge (.62-.95), at least ~1.25 px wide
+    float body = 1. - smoothstep(.785 - bw*.5, .785 + bw*.5, max(abs(q.x), abs(q.y)));
     float glint = pow(max(luma(m) - .3, 0.), 1.4)*u_sparkle;
     // a true flash: the flake's facet reflects the view ray, and it blazes only when that lands on a lamp (two lamps, one slowly circling)
     vec3 fn = tiltN(normalize(vec3(rotv(tv), 0.9)));
@@ -327,15 +361,17 @@ uniform float u_pthr, u_gloss;    // the density where mercury stands; gloss
 uniform vec3 u_pal[5];
 void main(){
   vec4 d = textureLod(u_dens, v_uv, 0.);
-  float a = smoothstep(u_pthr - .07, u_pthr + .07, d.r);
-  // a soft cast shadow, thrown down and to the right like the beads' own
-  float sh = smoothstep(u_pthr*.35, u_pthr*.9, textureLod(u_dens, v_uv - vec2(.5, -.7)*u_dtx*3., 0.).r)*.4;
-  if (a <= .003 && sh <= .01) discard;
   vec2 sl = d.gb;                                                          // surface slope, summed exactly from every bead's kernel
   vec3 n = normalize(vec3(-sl*1.5, 1.));
   n.xy = rotv(n.xy);
+  // screen derivatives are taken here, before the discard: the edge stays at least ~1 px soft, and the normal's turn per px picks the mip
+  float ew = max(.07, .75*fwidth(d.r)), gn = length(fwidth(n.xy));
+  float a = smoothstep(u_pthr - ew, u_pthr + ew, d.r);
+  // a soft cast shadow, thrown down and to the right like the beads' own
+  float sh = smoothstep(u_pthr*.35, u_pthr*.9, textureLod(u_dens, v_uv - vec2(.5, -.7)*u_dtx*3., 0.).r)*.4;
+  if (a <= .003 && sh <= .01) discard;
   vec3 tint = mix(vec3(1.), (u_pal[1] + u_pal[2] + u_pal[3])*.3333, .12);
-  vec3 col = chromeEnv(tiltN(n), u_gloss)*tint*(.9 + .3*u_gloss);
+  vec3 col = chromeEnvG(tiltN(n), u_gloss, gn)*tint*(.9 + .3*u_gloss);
   float A = a + sh*(1. - a);
   o = vec4(col*a/max(A, 1e-4), A);
 }`;
@@ -456,15 +492,18 @@ void main(){
     float eps = u_kk*.7*wpl;                                            // the band: |f| below this is goo
     float x = abs(f)/eps;
     vec3 col0 = col;
+    // the surface normal is worked out for every pixel (outside the band it is simply flat: bead() and beadD() are 0 there), so its
+    // screen derivative is defined and gives the matcap's mip level: how fast the reflection really changes across this pixel
+    float g1 = bead(x);
+    vec2 gx = sg*gp/eps - x*gw/wpl;                                     // exact: the band is a smooth function of the field
+    vec2 gH = gw*g1 + wpl*beadD(x)*gx;                                  // height = width × profile: a fat bead stands taller
+    gH *= min(1., 2.5/(length(gH) + 1e-5));                             // no surface is steeper than a wall (the disc's centre is singular)
+    // a faint surface-tension skin: a fine second layer of ripple on top of the bead normals, so the goo is never perfectly smooth
+    vec2 skin = (vec2(vn2(p*qs*6. + 3.1 + ft*2.), vn2(p*qs*6. + 9.7 - ft*2.)) - .5)*.07*(.4 + u_ripple);
+    vec3 n = normalize(vec3(-rotv(gH)*.9 - rotv(gp)*cph*u_ripple*.0022 + skin, 1.));
+    vec3 nt = tiltN(n);
+    float gS = length(fwidth(nt.xy));
     if (x < 1.){
-      float g1 = bead(x);
-      vec2 gx = sg*gp/eps - x*gw/wpl;                                   // exact: the band is a smooth function of the field
-      vec2 gH = gw*g1 + wpl*beadD(x)*gx;                                // height = width × profile: a fat bead stands taller
-      gH *= min(1., 2.5/(length(gH) + 1e-5));                           // no surface is steeper than a wall (the disc's centre is singular)
-      // a faint surface-tension skin: a fine second layer of ripple on top of the bead normals, so the goo is never perfectly smooth
-      vec2 skin = (vec2(vn2(p*qs*6. + 3.1 + ft*2.), vn2(p*qs*6. + 9.7 - ft*2.)) - .5)*.07*(.4 + u_ripple);
-      vec3 n = normalize(vec3(-rotv(gH)*.9 - rotv(gp)*cph*u_ripple*.0022 + skin, 1.));
-      vec3 nt = tiltN(n);
       float T = g1*wpl/w0;                                              // thickness, relative to a plain strand
       float absorb = 1. - exp(-T*2.2);
       float ts = u_colMode == 0 ? .5 + f*.1 + (bn - .5)*.3 : tc;       // field colouring: goo colour drifts along the strand, not split across it
@@ -475,7 +514,7 @@ void main(){
       vec3 deep = tint*exp(-sig*T*.9)*.42;
       vec3 thin = mix(ramp(ts + .08), vec3(1.), .12)*1.1;
       vec3 body = mix(thin, deep, absorb*(.35 + .65*(1. - u_trans)));
-      vec3 m = mcap(1, nt);
+      vec3 m = mcapG(1, nt, gS);
       vec3 goo = body*(.3 + .95*m) + ramp(ts + .22)*u_trans*.4*(1. - absorb)*(1. - nt.z*.3);   // light passing through the thin parts
       goo += tint*tint*pow(clamp(T, 0., 1.5), 1.6)*u_trans*.2*(.55 + .45*nt.z);                    // inner glow where it is thick
       vec2 L = normalize(vec2(-.5, .7));
@@ -484,7 +523,7 @@ void main(){
       float spec = pow(max(dot(nt, normalize(vec3(L*.45, 1.))), 0.), mix(220., 60., rough));
       float Fr = schlick(nt.z, .04);
       goo += (win*.9 + spec*1.4*(1. - .5*rough) + .25*smoothstep(.75, 1., luma(m)))*u_gloss*mix(vec3(1.), u_pal[4], .35);
-      goo += chromeEnv(nt, u_gloss)*Fr*.55*(.4 + .6*u_gloss);                                       // grazing reflection round the rim of each bead
+      goo += chromeEnvG(nt, u_gloss, gS)*Fr*.55*(.4 + .6*u_gloss);                                       // grazing reflection round the rim of each bead
       float cover = 1. - exp(-T*7.);                                    // the meniscus is nearly clear: no hard edge
       col = mix(col0, goo, cover);
     }
@@ -565,6 +604,7 @@ void main(){
     foam += ridge*.45*(.4 + .6*vn2(p*38. + vec2(tf*.4, -tf*.3)));
     vec3 n = normalize(vec3(-rotv(S), 1.));
     vec3 nt = tiltN(n);
+    float gNt = length(fwidth(nt.xy));                                              // the surface's turn per px (uniform flow here): picks the mip
     // reflection: what the surface mirrors. A ring light round the lens (dark in its middle: that is the camera), a key lamp, and palette lamps.
     float dd = .015*u_prism;
     vec3 refl = vec3(0.);
@@ -578,7 +618,7 @@ void main(){
         float a = float(i)*2.0944 + .9, el = .62 + .08*float(i), se = sqrt(1. - el*el);
         e += mix(u_pal[i], vec3(1.), .3)*smoothstep(.988, .996, dot(r, vec3(cos(a)*se, sin(a)*se, el)))*.8;
       }
-      e += mcap(2, nc).rgb*.05*(.5 + u_envmix);                                     // the room, faintly
+      e += mcapG(2, nc, gNt).rgb*.05*(.5 + u_envmix);                                     // the room, faintly
       refl[c] = e[c];
     }
     refl *= (.45 + .9*u_gloss)*mix(vec3(1.), ramp(.15 + Hs*20.), .2);

@@ -175,7 +175,7 @@ const S = {     // discrete state
   recLen: 0,                                        // recording length: index into REC_LENS (manual, 30 s, 1 min, 3 min)
   bdMotion: 1,                                      // backdrop code: 0 calm, 1 lively
   overlay: 1,                                       // png overlay on/off (the png itself is per ratio, loaded in the out tab, never saved)
-  ss: 0,                                            // png export smoothing: 0 standard, 1 = render at 2x and downsample (cleaner when another app rescales it)
+  ss: 1,                                            // export smoothing: 1 = the scene is drawn at 2x and filtered down (stills and video up to 1080p), 0 standard
   recCodec: 0,                                      // video codec: 0 mp4 (h.264), 1 webm (vp9)
 };
 const SWATCH_NAMES = ['plate / background', 'colour 1', 'colour 2', 'colour 3', 'highlight'];

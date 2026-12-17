@@ -274,7 +274,7 @@ async function finishRec(r, note) {
   try { if (r.state !== 'inactive') r.stop(); } catch (_) {}
   r._stream.getVideoTracks().forEach(t => t.stop());                     // end the canvas capture (the shared audio track stays alive for the next take)
   const btn = $('btn-rec');
-  if (r === rec) { rec = null; outOverride = recPrevOut; resize(true); clearTargets(); btn.textContent = 'record video'; btn.classList.remove('rec'); }
+  if (r === rec) { rec = null; ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets(); btn.textContent = 'record video'; btn.classList.remove('rec'); }
   let blob = null; const sink = r._sink;
   if (sink) {
     try { await sink.chain; await sink.writable.close(); const f = await sink.handle.getFile(); if (f.size) blob = f; }
@@ -304,17 +304,13 @@ async function toggleRecord() {
   if (!canvas.captureStream || !window.MediaRecorder) { btn.textContent = 'not supported'; return; }
   recPrevOut = outOverride;
   const tgt = S.outRes > 0 ? pxFor(S.ratio, OUTRES[S.outRes].v) : { w: W, h: H };       // the size of the file
-  const k = S.ss ? ssFactor(tgt) : 1;                                // 2x smoothing: render double size, average each frame down before encoding
-  if (S.outRes > 0 || k > 1) { outOverride = k > 1 ? { w: tgt.w * k, h: tgt.h * k } : tgt; resize(true); }
-  const big = tgt.w * tgt.h > 2600000, fps = (big || k > 1) ? 30 : 60;   // 4K, or a double-size render: 30 fps keeps the machine and the encoder up
-  let src = canvas, raf = 0;
-  if (k > 1) {
-    src = document.createElement('canvas'); src.width = tgt.w; src.height = tgt.h;
-    const x = src.getContext('2d', { alpha: false }); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
-    const pump = () => { x.drawImage(canvas, 0, 0, tgt.w, tgt.h); raf = requestAnimationFrame(pump); };
-    pump();
-  }
-  const stream = src.captureStream(fps);
+  if (S.outRes > 0) { outOverride = tgt; resize(true); }
+  // smoothing: the scene is drawn at k x and filtered down on the GPU, straight into the canvas that is recorded (see renderSceneSS)
+  const k = ssFactor({ w: W, h: H }, true);
+  const big = tgt.w * tgt.h > 2600000, fps = (big || k > 1) ? 30 : 60;   // 4K, or a smoothed render: 30 fps keeps the machine and the encoder up
+  const raf = 0;
+  ssK = k;
+  const stream = canvas.captureStream(fps);
   stream.getVideoTracks().forEach(t => { try { t.contentHint = 'detail'; } catch (_) {} });   // tell the encoder this is fine detail, not motion: keep the sharpness
   if (AU.recDest) AU.recDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
   const types = S.recCodec === 1 ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4']
@@ -325,7 +321,7 @@ async function toggleRecord() {
   try {
     r = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: clamp(tgt.w * tgt.h * fps * 0.28, 16e6, 110e6) } : {});
   } catch (e) {
-    try { r = new MediaRecorder(stream); mime = r.mimeType || 'video/webm'; } catch (e2) { if (raf) cancelAnimationFrame(raf); stream.getVideoTracks().forEach(t => t.stop()); outOverride = recPrevOut; resize(true); toast('this browser cannot record the canvas'); return; }
+    try { r = new MediaRecorder(stream); mime = r.mimeType || 'video/webm'; } catch (e2) { stream.getVideoTracks().forEach(t => t.stop()); ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); toast('this browser cannot record the canvas'); return; }
   }
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   const len = REC_LENS[S.recLen || 0].s;

@@ -1,3 +1,7 @@
 .DS_Store
 node_modules/
 *.zip
+blender/tile_*.png
+blender/atlas_test.png
+blender/atlas_quick.png
+package-lock.json

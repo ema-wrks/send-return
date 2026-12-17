@@ -224,31 +224,51 @@ function pxFor(ratioIdx, shortSide) {
   if (!shortSide) { const save = S.ratio; S.ratio = ratioIdx; layoutCanvas(); const dpr = Math.min(window.devicePixelRatio || 1, 2) * S.scale; const o = { w: Math.round(frameRect.w * dpr), h: Math.round(frameRect.h * dpr) }; S.ratio = save; layoutCanvas(); return o; }
   const k = shortSide / Math.min(r.w, r.h); return { w: Math.round(r.w * k), h: Math.round(r.h * k) };
 }
-function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + (S.ss ? ' · 2× smoothed' : '') + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
+function smoothHint(o) {              // what smoothing will actually do at this size, for this material
+  if (!S.ss || !GL_OK) return '';
+  const k = ssFactor(o), kv = ssFactor(o, true);
+  if (k > 1 && kv === k) return ' · smoothed ' + k + '× (png + video)';
+  return (k > 1 ? ' · png smoothed ' + k + '×' : ' · png not smoothed (sprites too large for this GPU)')
+       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K (it is drawn live)' : ', video not smoothed');
+}
+function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 // Supersampling: render at 2x the size, then average down. Fine detail (grain, particles, thin film) gets properly anti-aliased, so when another
 // app (Figma, a browser) rescales the image it has clean edges to work with and does not turn crunchy. Limited to ~9 million rendered pixels.
-function ssFactor(o) {
-  if (!S.ss) return 1;
-  const ok = o.w * o.h * 4 <= 9e6 && o.w * 2 <= gl.getParameter(gl.MAX_TEXTURE_SIZE) && o.h * 2 <= gl.getParameter(gl.MAX_TEXTURE_SIZE);
-  if (!ok) toast('2× smoothing needs a smaller size (screen or 1080): saved without it');
-  return ok ? 2 : 1;
+/* Export smoothing (S.ss): the scene is drawn at k x the output and filtered down (renderSceneSS). It is drawn in tiles, so any size
+   works, 4K included. k is 2, except: video above ~1080p is not smoothed (it is drawn live); a material whose largest sprite would pass
+   the GPU's point-size limit at k x gets a smaller k (sprites must keep their size); and the k x frame must fit the GPU's viewport. */
+function spriteMaxPx(h) {                // the largest point sprite the current material draws, px, for an output h px tall
+  const m = MATS[S.mat]; if (m.kind !== 'p') return 0;
+  const d = h / frameRect.h, pb = S.fill ? 1 : 3.2 / Math.max(3.2 - Math.abs(Math.sin((V.tilt || 0) * Math.PI / 180)) * 1.6, 1);
+  const s = m.id === 'bugs' ? Math.min(V.bsize * d * 33.2 * pb, 480)              // mirrors VS_PARTICLE's gl_PointSize, at its largest
+          : m.id === 'metal' ? V.dropSize * d * 9.45 * pb
+          : m.id === 'disco' ? V.tileSize * (1 - 0.78 * V.fine) * d * 3.75 * pb
+          : m.id === 'glitter' ? V.grain * 1.3 * d * (2.4 + 0.8 * V.sparkle) * pb
+          : V.grain * d * 1.625 * pb;
+  return s * 1.15;                       // headroom: audio routing can push a size up mid-export
+}
+function ssFactor(o, video) {
+  if (!S.ss || !gl) return 1;
+  let k = video && o.w * o.h > 2.2e6 ? 1 : 2;
+  const sp = spriteMaxPx(o.h);
+  if (sp > 0) k = Math.min(k, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1] / sp);
+  const vp = gl.getParameter(gl.MAX_VIEWPORT_DIMS); k = Math.min(k, vp[0] / o.w, vp[1] / o.h);
+  k = Math.floor(k * 4) / 4;
+  return k >= 1.25 ? k : 1;
 }
 function renderStill(ratioIdx) {
   const prevRatio = S.ratio, prevOut = outOverride;
-  const tgt = pxFor(ratioIdx, OUTRES[S.outRes].v), k = ssFactor(tgt);
-  S.ratio = ratioIdx; outOverride = k > 1 ? { w: tgt.w * k, h: tgt.h * k } : tgt; resize(true);
+  const tgt = pxFor(ratioIdx, OUTRES[S.outRes].v);
+  S.ratio = ratioIdx; outOverride = tgt; resize(true);
+  const k = ssFactor(tgt);                                         // after the resize: the sprite limit depends on this ratio's layout
   const regrain = ratioIdx !== prevRatio && S.fill && MATS[S.mat].kind === 'p';
   if (regrain) { buildSim(); for (let i = 0; i < 160; i++) renderFrame(1 / 60, true); }   // let the grains find this frame's nodal lines
-  renderFrame(1 / 60, true); renderFrame(1 / 60, true);
+  ssK = k; renderFrame(1 / 60, true); renderFrame(1 / 60, true); ssK = 1; freeSS();   // smoothed: the scene at k x, filtered down on the GPU
   return new Promise((res) => {
     const done = (b) => { S.ratio = prevRatio; outOverride = prevOut; resize(true); if (regrain) buildSim(); res({ blob: b, w: tgt.w, h: tgt.h }); };
-    if (k > 1) {                                                   // average the double-size render down to the chosen size
-      const c2 = document.createElement('canvas'); c2.width = tgt.w; c2.height = tgt.h;
-      const x = c2.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(canvas, 0, 0, tgt.w, tgt.h);
-      c2.toBlob(done, 'image/png');
-    } else canvas.toBlob(done, 'image/png');
+    canvas.toBlob(done, 'image/png');
   });
 }
 async function savePNG(ratioIdx) {
@@ -328,7 +348,7 @@ function loadOverlayFile(f) {
   }
   { // png smoothing, and the video codec
     const h1 = document.createElement('div'); h1.className = 'chips'; h1.style.marginTop = '8px'; recChips.insertAdjacentElement('afterend', h1);
-    const ssChips = makeChips(h1, ['png standard', 'png 2× smooth'], () => S.ss, (i) => { S.ss = i; updateExportHint(); }); h1.replaceWith(ssChips);
+    const ssChips = makeChips(h1, ['standard', 'smooth 2×'], () => S.ss, (i) => { S.ss = i; updateExportHint(); saveSoon(); }); h1.replaceWith(ssChips);
     const h2 = document.createElement('div'); h2.className = 'chips'; h2.style.marginTop = '8px'; ssChips.insertAdjacentElement('afterend', h2);
     const codecChips = makeChips(h2, ['video mp4 · h.264', 'video webm · vp9'], () => S.recCodec, (i) => { if (rec) return; S.recCodec = i; }); h2.replaceWith(codecChips);
   }
