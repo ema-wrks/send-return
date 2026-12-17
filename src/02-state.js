@@ -149,7 +149,7 @@ const MATS = [
   { id:'liquid',  name:'water',        kind:'f', mat:5, ctl:['ripple','rings','splash','splashSize','flow','gloss','prism','envmix','glow'] },
   { id:'disco',   name:'mirror glass', kind:'p', mat:0, ctl:['fine','shards','tileSize','shardy','loose','spin','flip','rock','envmix','jitter','settle'] },
   { id:'bugs',    name:'bugs',         kind:'p', mat:0, ctl:['bdrops','bsize','bcrawl','bwander','bloose','bgather','settle','jitter','bwob','gloss','prism','envmix'] },
-  { id:'quartz',  name:'quartz',       kind:'f', mat:6, ctl:['cSize','cDens','spread','thick','prism','gloss','envmix','flow'] },
+  { id:'quartz',  name:'quartz',       kind:'p', mat:6, ctl:['cSize','cDens','spread','thick','prism','gloss','envmix','flow'] },
   { id:'soap',    name:'soap film',    kind:'f', mat:7, ctl:['bubSize','pop','prism','glow','gloss','flow','envmix'] },
 ];
 const SHAPES = ['square','circle','n-fold'];

@@ -250,6 +250,7 @@ function spriteMaxPx(h) {                // the largest point sprite the current
   const s = m.id === 'bugs' ? Math.min(V.bsize * d * 33.2 * pb, 480)              // mirrors VS_PARTICLE's gl_PointSize, at its largest
           : m.id === 'metal' ? V.dropSize * d * 9.45 * pb
           : m.id === 'disco' ? V.tileSize * (1 - 0.78 * V.fine) * d * 3.75 * pb
+          : m.id === 'quartz' ? V.cSize * 5 * d * 5.7 * pb
           : m.id === 'glitter' ? V.grain * 1.3 * d * (2.4 + 0.8 * V.sparkle) * pb
           : V.grain * d * 1.625 * pb;
   return s * 1.15;                       // headroom: audio routing can push a size up mid-export

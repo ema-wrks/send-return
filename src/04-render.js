@@ -270,19 +270,20 @@ function drawScene(sc, k, fx, fy, Wv, Hv) {
     bindTex(0, simTex[simCur]); gl.uniform1i(u.u_state, 0); gl.uniform1i(u.u_S, simS);
     bindTex(1, simOri[simCur]); gl.uniform1i(u.u_orient, 1); gl.uniform1f(u.u_shard, V.shardy);
     setMatcap(u);
-    gl.uniform1i(u.u_kind, mat.id === 'glitter' ? 1 : mat.id === 'metal' ? 2 : mat.id === 'disco' ? 3 : mat.id === 'bugs' ? 5 : 0); gl.uniform1f(u.u_gloss, V.gloss);
+    gl.uniform1i(u.u_kind, mat.id === 'glitter' ? 1 : mat.id === 'metal' ? 2 : mat.id === 'disco' ? 3 : mat.id === 'bugs' ? 5 : mat.id === 'quartz' ? 6 : 0); gl.uniform1f(u.u_gloss, V.gloss);
+    gl.uniform1f(u.u_spread, V.spread); gl.uniform1f(u.u_thick, V.thick); gl.uniform1f(u.u_asp, Wv / Hv); gl.uniform1f(u.u_qt, plate.time * V.flow); gl.uniform1f(u.u_beat, F.beat);
     gl.uniformMatrix3fv(u.u_Hinv, false, new Float32Array(M));
     const dprS = Hv / frameRect.h;                // device px per css px of whatever is being drawn (k x when supersampled)
-    gl.uniform1f(u.u_psz, (mat.id === 'bugs' ? V.bsize : mat.id === 'metal' ? V.dropSize : mat.id === 'disco' ? V.tileSize * (1 - 0.78 * V.fine) : V.grain) * dprS * (mat.id === 'glitter' ? 1.3 : 1));
+    gl.uniform1f(u.u_psz, (mat.id === 'bugs' ? V.bsize : mat.id === 'metal' ? V.dropSize : mat.id === 'disco' ? V.tileSize * (1 - 0.78 * V.fine) : mat.id === 'quartz' ? V.cSize * 5 : V.grain) * dprS * (mat.id === 'glitter' ? 1.3 : 1));
     gl.uniform1f(u.u_fine, mat.id === 'disco' ? V.fine : 0);
     gl.uniform1f(u.u_phase, plate.phase); gl.uniform1f(u.u_rock, V.rock); gl.uniform1f(u.u_bwob, V.bwob); gl.uniform1f(u.u_dtv, Math.min(dt, 0.05));
     gl.uniform1f(u.u_prism, V.prism); gl.uniform1f(u.u_pnorm, mat.id === 'glitter' ? Math.min(1, 14000 / (simS * simS)) : 1);
     gl.uniform1f(u.u_time, plate.time); gl.uniform1f(u.u_sparkle, V.sparkle); gl.uniform1f(u.u_glow, V.glow);
     bindTex(4, FBO.mdens ? FBO.mdens.tex : null); gl.uniform1i(u.u_dens, 4); gl.uniform2f(u.u_dinv, 1 / Wv, 1 / Hv); gl.uniform2f(u.u_fco, fx, fy); gl.uniform1f(u.u_pmax, 480 * k); gl.uniform1f(u.u_pthr, poolOn ? poolThr : 0);
     gl.enable(gl.BLEND);
-    if (mat.id === 'glitter') gl.blendFunc(gl.ONE, gl.ONE); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (mat.id === 'glitter') gl.blendFunc(gl.ONE, gl.ONE); else if (mat.id === 'quartz') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     // glass confetti: many more, much smaller pieces
-    const count = mat.id === 'disco' ? Math.min(Math.round(V.shards * (1 + 6 * V.fine)), simS * simS) : mat.id === 'bugs' ? Math.min(Math.round(V.bdrops), simS * simS) : mat.id === 'metal' ? Math.min(Math.round(V.drops), simS * simS) : simS * simS;
+    const count = mat.id === 'disco' ? Math.min(Math.round(V.shards * (1 + 6 * V.fine)), simS * simS) : mat.id === 'bugs' ? Math.min(Math.round(V.bdrops), simS * simS) : mat.id === 'metal' ? Math.min(Math.round(V.drops), simS * simS) : mat.id === 'quartz' ? Math.round(simS * simS * 0.03 * V.cDens) : simS * simS;
     if (mat.id === 'disco' && V.fine < 0.92) { gl.uniform1i(u.u_pass, 0); gl.drawArrays(gl.POINTS, 0, count); }   // every shadow first, then every tile over them (fine confetti casts none)
     gl.uniform1i(u.u_pass, 1); gl.drawArrays(gl.POINTS, 0, count);
     gl.disable(gl.BLEND);

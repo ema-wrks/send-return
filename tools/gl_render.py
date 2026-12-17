@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Render the REAL Send/Return shaders headlessly (macOS OpenGL via CGL, ES->3.30 source conversion) and write PNG contact sheets.
 # usage: gl_render.py out.png spec.json     spec = {"size": N, "ss": 1, "cols": 4, "items": [{"mat": 1, "params": {...}, "pattern": {...}}, ...]}
-#   an item with "kind" (0 sand, 1 glitter, 2 liquid metal, 3 mirror glass, 5 bugs) draws particles over the plate ("backdrop" = u_mat).
+#   an item with "kind" (0 sand, 1 glitter, 2 liquid metal, 3 mirror glass, 5 bugs, 6 quartz shards: backdrop 6, psz = cSize*5) draws particles over the plate ("backdrop" = u_mat).
 #   "ss": k renders each item at k x and filters it down with the app's own resolve shader (as a smoothed export does).
 #   env SR_SHADERS (default /tmp/sr-shaders.json, from dump-shaders.js) and SR_ATLAS (default blender/atlas.png; a .rgb file is raw 2:1 RGB)
 #   let the same spec render an older build for before/after comparisons.
@@ -129,8 +129,9 @@ for k, it in enumerate(items):
         u1f(Lp('u_psz'), P.get('psz', 2.0) * SS); u1f(Lp('u_pmax'), 480 * SS); u2f(Lp('u_dinv'), 1 / NS, 1 / NS); u2f(Lp('u_fco'), 0, 0); u1f(Lp('u_pthr'), 0)
         u1f(Lp('u_sparkle'), P.get('sparkle', .6)); u1f(Lp('u_glow'), P['glow']); u1f(Lp('u_gloss'), P['gloss']); u1f(Lp('u_phase'), P.get('phase', .6)); u1f(Lp('u_rock'), P.get('rock', .35)); u1f(Lp('u_pnorm'), P.get('pnorm', 1)); u1f(Lp('u_prism'), P['prism'])
         u1f(Lp('u_fine'), P.get('fine', 0)); u1f(Lp('u_shard'), P.get('shardy', 0)); u1f(Lp('u_bwob'), P.get('bwob', .5)); u1f(Lp('u_dtv'), 1 / 60)
+        u1f(Lp('u_spread'), P.get('spread', .65)); u1f(Lp('u_thick'), P.get('thick', 1)); u1f(Lp('u_asp'), 1); u1f(Lp('u_qt'), P.get('time', 0) * P.get('flow', 1)); u1f(Lp('u_beat'), P.get('beat', 0))
         glEnable(0x8642); glEnable(0x0BE2)
-        glBlendFunc(0x0001, 0x0001) if it['kind'] == 1 else glBlendFunc(0x0302, 0x0303)
+        glBlendFunc(0x0001, 0x0001) if it['kind'] == 1 else (glBlendFunc(0x0001, 0x0303) if it['kind'] == 6 else glBlendFunc(0x0302, 0x0303))
         cnt = it.get('count', S_TEX * S_TEX)
         if it['kind'] == 3 and P.get('fine', 0) < .92: u1i(Lp('u_pass'), 0); glDrawArrays(0x0000, 0, cnt)   # every shadow, then every tile
         u1i(Lp('u_pass'), 1); glDrawArrays(0x0000, 0, cnt); glDisable(0x0BE2)

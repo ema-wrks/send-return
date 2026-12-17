@@ -55,6 +55,7 @@ uniform sampler2D u_state, u_orient;
 uniform int u_S, u_kind;     // kind 0 sand, 1 glitter
 uniform mat3 u_Hinv;
 uniform float u_psz, u_sparkle, u_phase, u_rock, u_bwob, u_dtv, u_fine;
+uniform float u_spread, u_asp, u_thick;   // crystal shards: how far each turns from the line's normal; the frame's aspect; slenderness
 uniform float u_pmax;        // the largest bug sprite, px (480 at 1x; scaled with supersampling so nothing changes size)
 uniform vec3 u_pal[5];
 out vec3 v_alb; out float v_a, v_k, v_lit, v_th, v_ps; out vec2 v_rn, v_tilt;
@@ -79,6 +80,17 @@ void main(){
   } else if (u_kind == 2){                             // chrome droplets: mostly small, a few fat ones
     v_alb = mix(vec3(1.), base, .12); v_a = 1.; v_lit = 1.;
     ps = u_psz*persp*(.5 + 6.5*rn2*rn2*rn2)*1.35;   // a spread from fine beads to fat pearls; the sprite is 1.35x the bead so its shadow fits
+  } else if (u_kind == 6){                             // crystal shards: tiny clear quartz points lying on the plate
+    // a point grows out across its line (the field's gradient), turned by its own amount: aligned at spread 0, any way at 1.
+    // The direction is taken through the plate's projection, so it stays true as the plate turns and tilts.
+    vec3 gs = fieldG(s.xy);
+    float ga = atan(gs.z, gs.y) + (rn - .5)*6.2832*u_spread + (rn2 - .5)*.5;
+    vec3 h2 = u_Hinv*vec3(s.xy + .01*vec2(cos(ga), sin(ga)), 1.);
+    vec2 sd = (h2.xy/h2.z - h.xy/h.z)*vec2(u_asp, 1.);
+    v_tilt = normalize(sd + 1e-7);
+    v_th = clamp((.24 + .1*rn2)*u_thick, .1, .5);                 // width : length (line weight: slender 0.1 .. stubby 3)
+    v_alb = mix(vec3(1.), base, .2); v_lit = settled; v_a = .55 + .45*settled;
+    ps = u_psz*persp*(2.2 + 3.5*rn2*rn2);
   } else if (u_kind == 5){                             // bugs: organic bodies, fine to very large, stretched along their own motion
     float spd = length(s.zw);
     float h5 = hash21(vec2(rn2*13.1, rn*2.9));
@@ -118,6 +130,7 @@ uniform sampler2D u_dens;    // liquid metal: the pooling density buffer (u_pthr
 uniform vec2 u_dinv;         // 1 / screen size, to look the buffer up from a fragment
 uniform vec2 u_fco;          // where this framebuffer sits in the frame, px (non-zero only for a supersampled tile)
 uniform float u_pthr;
+uniform float u_qt, u_beat;   // crystal shards: the key light's clock (time x flow), and the beat
 vec3 rampP(float t){
   t = fract(t)*3.;
   if (t < 1.) return mix(u_pal[1], u_pal[2], smoothstep(0., 1., t));
@@ -162,7 +175,33 @@ void main(){
   float r2 = dot(c, c);
   // a soft shadow can run past its square sprite, which cut it off in a hard straight line: fade it out over the sprite's outer rim instead
   float sprw = 1. - smoothstep(.86, 1., max(abs(c.x), abs(c.y)));
-  if (v_k > 3.5){
+  if (v_k > 5.5){
+    // A crystal shard: a clear, doubly terminated quartz point. Three faces show (two sloped sides and the top), each tapering to a tip
+    // at both ends. It refracts nothing (it is a sprite) but reads as clear glass: a faint frosted body, the studio on its faces at grazing
+    // angles, hairline seams with a little spectral fire, and a flash when a face turns to the circling key light (brighter on the beat).
+    vec2 d = v_tilt, q = vec2(dot(c, d), dot(c, vec2(-d.y, d.x)));
+    float L = .92, w = L*v_th, T = w*1.15;                            // a prism with short pointed ends
+    float ww = w*clamp((L - abs(q.x))/T, 0., 1.);
+    float sdf = max(abs(q.y) - ww, abs(q.x) - L);
+    float pw = 2./v_ps, aw = max(.05, 1.25*pw);
+    float cov = 1. - smoothstep(-aw*.5, aw*.5, sdf);
+    if (cov <= 0.) discard;
+    float a = q.y/max(ww, 1e-4), fa = a < -.34 ? -1. : (a > .34 ? 1. : 0.);
+    float tip = smoothstep(L - T, L, abs(q.x))*sign(q.x);
+    vec3 N = tiltN(normalize(vec3(rotv(d*tip*.6 + vec2(-d.y, d.x)*fa*.75), 1.)));
+    float fres = .05 + .95*pow(1. - N.z, 3.);
+    vec3 Lh = normalize(normalize(vec3(cos(u_qt*.25 + v_rn.x*.8)*.55, sin(u_qt*.25 + v_rn.x*.8)*.55 + .25, 1.)) + vec3(0., 0., 1.));
+    float spec = pow(max(dot(N, Lh), 0.), 60.)*(1. + 2.5*u_beat);
+    float eF = abs(abs(a) - .34)*ww/pw, eO = -sdf/pw;                  // px to the nearest seam, and to the outline
+    float edge = exp(-eF*eF*.5)*.5 + exp(-eO*eO*.5)*.8;
+    vec3 fire = .5 + .5*cos(6.2832*(q.x*1.2 + v_rn.x*3. + vec3(0., .33, .67)));
+    float ab = .16*v_a*(.85 + .15*fa);                                   // the body: faintly frosted glass
+    vec3 body = mix(u_pal[0], vec3(.86, .88, .92), .55)*(.75 + .25*v_lit) * v_alb;
+    vec3 lit = chromeEnv(N, .2)*fres*.3 + spec*vec3(1., .98, .95)*u_gloss*1.4 + edge*(.2 + .2*fres)*mix(vec3(1.), fire*1.3, .85*u_prism);
+    // premultiplied, and a glint also hides what is under it: a pile reads as crystals on crystals, not as their light summed to white
+    float A = clamp(ab + .8*luma(lit)*v_a, 0., 1.);
+    o = vec4((body*ab + lit*v_a)*cov, A*cov);
+  } else if (v_k > 3.5){
     // A bug: an organic body of black lacquer. A smooth, lopsided outline (more irregular as it gets bigger) that slowly reshapes itself,
     // stretched along its own motion with a teardrop tail, and thinner as it stretches (it keeps its volume).
     float stretch = v_a, ek = max(1., .55*stretch + .45), rb = .58/ek;
@@ -636,76 +675,8 @@ void main(){
     float Fr = schlick(nt.z, .03);
     col = floorc*(1. - Fr) + refl + foam*vec3(1., .97, .93)*u_glow*.8;
   } else if (u_mat == 6){
-    // Quartz: a vein of clear crystal along the nodal lines, with points growing out of it like a geode. The vein's width wanders and its
-    // outline is jagged facet by facet; its surface is faceted at two scales (big facets broken into smaller ones: a fractal cluster).
-    // Points grow from its edges, fanning outward at organic angles; the vein covers their roots. Everything is clear: it refracts the
-    // backdrop, catches the studio on its faces, draws hairline seams with a little spectral fire and is frosted toward the roots.
-    // The key light circles slowly so whole facets flash in turn; the level grows the points and the beat flashes the glints.
-    float tf = u_time*u_flow;
+    // quartz: the studio behind the crystal shards (the shards are particles, drawn over it)
     col = quartzBg(p);
-    vec3 Lh = normalize(normalize(vec3(cos(tf*.25)*.55, sin(tf*.25)*.55 + .25, 1.)) + vec3(0., 0., 1.));   // half vector to the key light
-    float Wv = u_thick*.05*u_cSize;                                          // the vein's base half-width
-    // 1. points, big and small, rooted at the vein's edge
-    for (int s = 0; s < 2; s++){
-      float fs = float(s), cs = u_cSize*(s == 0 ? .11 : .2);
-      float dens = u_cDens*(s == 0 ? .85 : .6);
-      vec2 sp = p/cs + fs*17.3, ip = floor(sp);
-      for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++){
-        vec2 cell = ip + vec2(float(i), float(j));
-        float hh = hash21(cell + fs*41.7), h2 = hash21(cell*1.31 + 2.9 + fs), h3 = hash21(cell*.77 + 5.3 + fs*3.);
-        if (hh > dens) continue;
-        vec2 bp = (cell + .5 + (vec2(h2, h3) - .5)*.8 - fs*17.3)*cs;
-        if (length(p - bp) > cs*2.35) continue;                              // cheap reject before touching the field
-        vec3 g = fieldG(bp); float gl = length(g.yz) + 1e-4;
-        float Wb = Wv*(.75 + .5*vn2(bp*2.5 + 3.1));
-        if (abs(g.x)/gl > Wb + .35*cs) continue;                            // only seeds near a vein grow
-        vec2 nd = g.yz/gl*(h3 < .5 ? -1. : 1.);
-        vec2 root = bp - g.x*g.yz/(gl*gl) + nd*Wb*.55;                      // rooted just inside the vein's edge
-        float ang = (hh/max(dens, 1e-3) - .5)*2.*u_spread + (h2 - .5)*.5;     // organic: each fans its own way
-        vec2 dir = vec2(cos(ang)*nd.x - sin(ang)*nd.y, sin(ang)*nd.x + cos(ang)*nd.y), pr = vec2(-dir.y, dir.x);
-        float L = cs*(.45 + .5*h2*h2)*(.85 + .2*u_level), w = L*(.2 + .1*h3), T = w*1.45;
-        vec2 dd = p - root; float u = dot(dd, dir), v = dot(dd, pr);
-        float ww = w*clamp((L + T - u)/T, 0., 1.);
-        float sd = max(abs(v) - ww, max(-u, u - (L + T)));
-        float cov = 1. - smoothstep(-pw, pw, sd);
-        if (cov <= 0.) continue;
-        float a = v/max(ww, 1e-5), fa = a < -.5 ? -1. : (a > .5 ? 1. : 0.);
-        vec3 N = tiltN(normalize(vec3(rotv(dir*(u > L ? .55 : 0.) + pr*fa*.8), 1.)));
-        float fres = .05 + .95*pow(1. - N.z, 3.);
-        vec3 thru = mix(col, quartzBg(p - N.xy*cs*.25), .6)*(.9 + .07*fa);
-        float spec = pow(max(dot(N, Lh), 0.), 60.)*(1. + 2.5*u_beat);
-        float ePx = min(abs(abs(a) - .5)*ww, ww - abs(v))/pw, rPx = abs(u - L)/pw;
-        float edge = exp(-ePx*ePx*.5) + .6*exp(-rPx*rPx*.5)*step(abs(v), ww);
-        vec3 fire = .5 + .5*cos(6.2832*(u/cs*2. + hh*3. + vec3(0., .33, .67)));
-        vec3 qc = thru + chromeEnv(N, .2)*fres*.22 + spec*vec3(1., .98, .95)*u_gloss + edge*(.34 + .25*fres)*mix(vec3(1.), fire, .6*u_prism);
-        qc = mix(qc, vec3(.86, .88, .92)*(.7 + .3*luma(thru)), (1. - smoothstep(0., .4*L, u))*.4);   // frosted root
-        col = mix(col, qc, cov);
-      }
-    }
-    // 2. the vein: a faceted crystal mass with a jagged outline
-    {
-      float k1 = 9./u_cSize, k2 = k1*2.4;
-      vec2 c1, c2; vec3 F1 = facetV(p*k1, c1), F2 = facetV(p*k2 + 11.7, c2);
-      float W = Wv*(.75 + .5*vn2(p*2.5 + 3.1))*(.8 + .45*hash21(c1 + 9.1));  // each big facet sets its own reach: a jagged edge
-      float x = d/W;
-      float cover = 1. - smoothstep(1. - 1.5*pw/W, 1., x);
-      if (cover > 0.){
-        vec2 gd = sg*gp/gm;                                                  // the slope across the vein (a low faceted dome)
-        vec2 dome = -beadD(min(x, .999))*gd*.12;
-        vec2 tilt = (vec2(hash21(c1 + 1.1), hash21(c1 + 2.7)) - .5)*1.1 + (vec2(hash21(c2 + .3), hash21(c2 + 5.9)) - .5)*.45;
-        vec3 N = tiltN(normalize(vec3(rotv(dome + tilt), 1.)));             // flat facets: each catches the light whole
-        float fres = .05 + .95*pow(1. - N.z, 3.);
-        vec3 thru = mix(col, quartzBg(p - N.xy*.06), .7)*.96;
-        float spec = pow(max(dot(N, Lh), 0.), 70.)*.55*(1. + 1.2*u_beat);   // a facet flashes, but stays glass, not paint
-        float e1 = F1.x/k1/pw, e2 = F2.x/k2/pw;                              // pixels to the nearest seam, big and small
-        float edge = exp(-e1*e1*.4)*.5 + exp(-e2*e2*.5)*.22 + exp(-pow((1. - x)*W/pw, 2.)*.4)*.4;   // seams and the outline
-        vec3 fire = .5 + .5*cos(6.2832*(dot(p, vec2(3.1, 1.7)) + hash21(c1)*3. + vec3(0., .33, .67)));
-        vec3 qc = thru + chromeEnv(N, .2)*fres*.16 + spec*vec3(1., .98, .95)*u_gloss + edge*mix(vec3(1.), fire, .55*u_prism)*(.4 + .3*fres);   // clear: little reflection, the facets and seams carry it
-        qc = mix(qc, vec3(.86, .88, .92)*(.7 + .3*luma(thru)), (1. - smoothstep(0., .6, x))*.18);   // milky at the heart of the vein
-        qc += vn2(p*k2*.7 + hash21(c1)*20.)*.04;                             // faint veils inside
-        col = mix(col, qc, cover);
-      }
-    }
   } else if (u_mat == 7){
     // Soap bubbles: clear, pastel bubbles floating at three depths above a pale pastel plate. Each layer rises at its own speed
     // (parallax); the bubbles sway, bob with the bass and wobble. Each casts a faint cool shadow on the plate, offset by its height,
