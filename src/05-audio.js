@@ -23,7 +23,7 @@ function estimateTempo() {
   if (!B.period || Math.abs(bp - B.period) / B.period > 0.08) B.period = bp; else B.period += (bp - B.period) * 0.3;
 }
 function trackBeats(dt, lowF, broadF) {
-  const B = AU.bt, now = performance.now() / 1000, a = 1 - Math.exp(-dt / 1.5);
+  const B = AU.bt, now = AU.off ? AU.off.t : performance.now() / 1000, a = 1 - Math.exp(-dt / 1.5);
   const z = (x, st) => { st.m += (x - st.m) * a; st.v += ((x - st.m) * (x - st.m) - st.v) * a; return (x - st.m) / Math.sqrt(st.v + 1e-6); };
   const zl = z(lowF, B.low), zb = z(broadF, B.broad);
   // kicks and other hits are tracked apart, so a hat between two kicks can't block the next kick
@@ -68,7 +68,7 @@ function fmtTime(t) { if (!isFinite(t)) t = 0; return Math.floor(t / 60) + ':' +
 
 /* The track is decoded to memory and played through the graph directly (no <audio> element in the path),
    so the only thing that can stop it is the browser's autoplay rule — which we detect and report. */
-AU.buf = null; AU.node = null; AU.playing = false; AU.pos = 0; AU.t0 = 0; AU.token = 0;
+AU.off = null; AU.buf = null; AU.node = null; AU.playing = false; AU.pos = 0; AU.t0 = 0; AU.token = 0;
 function setStatus(msg) { $('audio-name').textContent = msg; }
 function syncPlayBtn() {
   const b = $('btn-play'); b.textContent = AU.playing ? 'pause' : 'play'; b.classList.toggle('active', AU.playing);
@@ -146,6 +146,8 @@ async function toggleMic() {
   } catch (e) { $('audio-name').textContent = 'input blocked'; }
 }
 
+// is a sound driving the plate? (while a video renders frame by frame, the track counts as playing at the frame's time: AU.off)
+function audioLive() { if (AU.off) return AU.off.playing; return !!AU.ctx && AU.mode !== 'none' && !(AU.mode === 'file' && !AU.playing); }
 function bandAvg(lo, hi) {
   const sr = AU.ctx.sampleRate, n = AU.bins.length, a = Math.max(1, Math.floor(lo / (sr / 2) * n)), b = Math.min(n - 1, Math.ceil(hi / (sr / 2) * n));
   let s = 0; for (let i = a; i <= b; i++) s += AU.bins[i]; return s / ((b - a + 1) * 255);
@@ -163,9 +165,8 @@ function analyse(dt) {
   F.lfo1 = 0.5 + 0.5 * Math.sin(plate.time * 0.63);
   F.lfo2 = 0.5 + 0.5 * Math.sin(plate.time * 2.3 + 1.7);
   F.beat *= Math.pow(P.beatDecay, dt * 60);
-  const live = AU.ctx && AU.mode !== 'none' && !(AU.mode === 'file' && !AU.playing);
-  if (!live) { for (const k of ['level', 'sub', 'bass', 'mid', 'high', 'air', 'flux', 'groove']) F[k] *= Math.pow(0.9, dt * 60); return; }
-  AU.an.getByteFrequencyData(AU.bins); AU.an.getByteTimeDomainData(AU.td);
+  if (!audioLive()) { for (const k of ['level', 'sub', 'bass', 'mid', 'high', 'air', 'flux', 'groove']) F[k] *= Math.pow(0.9, dt * 60); return; }
+  if (!AU.off) { AU.an.getByteFrequencyData(AU.bins); AU.an.getByteTimeDomainData(AU.td); }   // offline, offlineSpectrum has filled them for this frame's time
   let rms = 0; for (let i = 0; i < AU.td.length; i++) { const x = (AU.td[i] - 128) / 128; rms += x * x; } rms = Math.sqrt(rms / AU.td.length);
   track('level', rms * 2.2, dt);
   for (const b in BANDS) track(b, bandAvg(BANDS[b][0], BANDS[b][1]), dt);
@@ -274,7 +275,7 @@ async function finishRec(r, note) {
   try { if (r.state !== 'inactive') r.stop(); } catch (_) {}
   r._stream.getVideoTracks().forEach(t => t.stop());                     // end the canvas capture (the shared audio track stays alive for the next take)
   const btn = $('btn-rec');
-  if (r === rec) { rec = null; ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets(); btn.textContent = 'record video'; btn.classList.remove('rec'); }
+  if (r === rec) { rec = null; ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets(); btn.classList.remove('rec'); syncRecBtn(); }
   let blob = null; const sink = r._sink;
   if (sink) {
     try { await sink.chain; await sink.writable.close(); const f = await sink.handle.getFile(); if (f.size) blob = f; }
@@ -298,9 +299,17 @@ function stopRecord() {
   r._fallback = setTimeout(() => finishRec(r, 'saved what was captured (the encoder did not finish)'), 30000);   // a 4K flush can take a while: never cut it short, never hang either
 }
 async function toggleRecord() {
-  const btn = $('btn-rec');
+  if (ren) { ren.stop = true; $('btn-rec').textContent = 'saving…'; return; }   // a frame-exact render: stop and save what is rendered
   if (rec) { stopRecord(); return; }
   if (recStarting) return;
+  if (S.recMode !== 1 && frameExactOK()) {
+    if (AU.mode !== 'mic') return renderVideo();
+    toast('the mic only exists live: recording in real time');
+  }
+  return startLiveRecord();
+}
+async function startLiveRecord() {                                     // the live recorder: films the canvas in real time (the mic, and browsers without WebCodecs)
+  const btn = $('btn-rec');
   if (!canvas.captureStream || !window.MediaRecorder) { btn.textContent = 'not supported'; return; }
   recPrevOut = outOverride;
   const tgt = S.outRes > 0 ? pxFor(S.ratio, OUTRES[S.outRes].v) : { w: W, h: H };       // the size of the file

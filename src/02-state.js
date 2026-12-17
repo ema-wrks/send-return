@@ -176,6 +176,7 @@ const S = {     // discrete state
   bdMotion: 1,                                      // backdrop code: 0 calm, 1 lively
   overlay: 1,                                       // png overlay on/off (the png itself is per ratio, loaded in the out tab, never saved)
   ss: 1,                                            // export smoothing: 1 = the scene is drawn at 2x and filtered down (stills and video up to 1080p), 0 standard
+  recMode: 0,                                       // video: 0 frame-exact render (WebCodecs, where the browser has it), 1 live recording
   recCodec: 0,                                      // video codec: 0 mp4 (h.264), 1 webm (vp9)
 };
 const SWATCH_NAMES = ['plate / background', 'colour 1', 'colour 2', 'colour 3', 'highlight'];

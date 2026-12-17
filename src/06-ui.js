@@ -234,7 +234,7 @@ document.querySelectorAll('#tabs .tab').forEach(b => b.addEventListener('click',
 
 /* persistence (versioned; reset clears it) */
 const LS_KEY = 'sendreturn.v2'; let saveT = 0;
-function saveSoon() { if (BACKDROP) return; clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS_KEY, JSON.stringify({ P, S: { shape: S.shape, mat: S.mat, density: S.density, colMode: S.colMode, scale: S.scale, palette: S.palette, ratio: S.ratio, outRes: S.outRes, ss: S.ss, fill: S.fill, fam: S.fam, filter: S.filter }, PAT: { sgn: PAT.sgn, wb: PAT.wb, ph1: PAT.ph1, ph2: PAT.ph2, mix: PAT.mix }, MODS: MODS.map(m => ({ src: m.src, dst: m.dst, amt: m.amt })) })); } catch (_) {} }, 400); }
+function saveSoon() { if (BACKDROP) return; clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS_KEY, JSON.stringify({ P, S: { shape: S.shape, mat: S.mat, density: S.density, colMode: S.colMode, scale: S.scale, palette: S.palette, ratio: S.ratio, outRes: S.outRes, ss: S.ss, recMode: S.recMode, fill: S.fill, fam: S.fam, filter: S.filter }, PAT: { sgn: PAT.sgn, wb: PAT.wb, ph1: PAT.ph1, ph2: PAT.ph2, mix: PAT.mix }, MODS: MODS.map(m => ({ src: m.src, dst: m.dst, amt: m.amt })) })); } catch (_) {} }, 400); }
 function loadSaved() { try { const j = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (j) applyState(j); } catch (_) {} }
 function applyState(j) {
   {
@@ -249,6 +249,7 @@ function applyState(j) {
     if (Number.isInteger(s.outRes) && s.outRes < OUTRES.length) S.outRes = s.outRes;
     if (s.fill === 0 || s.fill === 1) S.fill = s.fill;
     if (s.ss === 0 || s.ss === 1) S.ss = s.ss;           // export smoothing (browser-saved only; look files don't carry it)
+    if (s.recMode === 0 || s.recMode === 1) S.recMode = s.recMode;   // video: frame-exact or live (browser-saved only)
     if (Number.isInteger(s.fam) && s.fam >= 0 && s.fam < FAMS[S.shape].length) S.fam = s.fam;
     S.filter = Number.isInteger(s.filter) && s.filter >= 0 && s.filter < FILTERS.length ? s.filter : 0;
     const q = j.PAT;

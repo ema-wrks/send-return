@@ -224,9 +224,14 @@ function pxFor(ratioIdx, shortSide) {
   if (!shortSide) { const save = S.ratio; S.ratio = ratioIdx; layoutCanvas(); const dpr = Math.min(window.devicePixelRatio || 1, 2) * S.scale; const o = { w: Math.round(frameRect.w * dpr), h: Math.round(frameRect.h * dpr) }; S.ratio = save; layoutCanvas(); return o; }
   const k = shortSide / Math.min(r.w, r.h); return { w: Math.round(r.w * k), h: Math.round(r.h * k) };
 }
-function smoothHint(o) {              // what smoothing will actually do at this size, for this material
-  if (!S.ss || !GL_OK) return '';
-  const k = ssFactor(o), kv = ssFactor(o, true);
+function smoothHint(o) {              // what smoothing will actually do at this size, for this material, and how video is made
+  if (!GL_OK) return '';
+  const fx = S.recMode !== 1 && frameExactOK(), vid = fx ? ' · video frame-exact, ' + videoFps(o) + ' fps' : ' · video live';
+  if (!S.ss) return vid;
+  const k = ssFactor(o), kv = ssFactor(o, !fx);
+  return smoothPart(o, k, kv) + vid;
+}
+function smoothPart(o, k, kv) {
   if (k > 1 && kv === k) return ' · smoothed ' + k + '× (png + video)';
   return (k > 1 ? ' · png smoothed ' + k + '×' : ' · png not smoothed (sprites too large for this GPU)')
        + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K (it is drawn live)' : ', video not smoothed');
@@ -351,6 +356,11 @@ function loadOverlayFile(f) {
     const ssChips = makeChips(h1, ['standard', 'smooth 2×'], () => S.ss, (i) => { S.ss = i; updateExportHint(); saveSoon(); }); h1.replaceWith(ssChips);
     const h2 = document.createElement('div'); h2.className = 'chips'; h2.style.marginTop = '8px'; ssChips.insertAdjacentElement('afterend', h2);
     const codecChips = makeChips(h2, ['video mp4 · h.264', 'video webm · vp9'], () => S.recCodec, (i) => { if (rec) return; S.recCodec = i; }); h2.replaceWith(codecChips);
+    // video: rendered frame by frame (every frame, smoothed at any size, takes as long as it takes), or filmed live (the mic, knob moves)
+    const h3 = document.createElement('div'); h3.className = 'chips'; h3.style.marginTop = '8px'; codecChips.insertAdjacentElement('afterend', h3);
+    const modeChips = makeChips(h3, ['video frame-exact', 'video live'], () => S.recMode, (i) => { if (rec) return; S.recMode = i; syncRecBtn(); updateExportHint(); saveSoon(); }); h3.replaceWith(modeChips);
+    if (!frameExactOK()) { modeChips.title = 'this browser has no WebCodecs: video is recorded live'; }
+    syncRecBtn();
   }
   const rs = document.createElement('div'); rs.className = 'swatch-label'; rs.textContent = 'short side in px'; $('res-chips').after(rs);
   overlayChips = makeChips($('overlay-chips'), ['overlay off', 'overlay on'], () => S.overlay, (i) => { S.overlay = i; updateExportHint(); });

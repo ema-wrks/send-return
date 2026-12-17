@@ -42,7 +42,7 @@ function updateSplashes(dt) {
   for (let i = splashes.length - 1; i >= 0; i--) if (plate.time - splashes[i].t0 > 4.8) splashes.splice(i, 1);
   if (MATS[S.mat].id !== 'liquid' || V.splash <= 0.01) { lastBeatV = F.beat; return; }
   splashCool -= dt;
-  const x = plateExt(), live = AU.ctx && (AU.mode === 'mic' || (AU.mode === 'file' && AU.playing));
+  const x = plateExt(), live = audioLive();
   const rx = (Math.random() * 2 - 1) * x.hx * 0.88, ry = (Math.random() * 2 - 1) * x.hy * 0.88;
   if (live) {
     if (F.beat > 0.6 && lastBeatV <= 0.6 && splashCool <= 0 && Math.random() < Math.min(1, V.splash)) { spawnSplash(rx, ry, 0.55 + 0.7 * F.level + 0.5 * F.bass); splashCool = 0.12; }
@@ -68,6 +68,7 @@ function fakeSend(dt) {
 let last = performance.now(), frameN = 0, fpsAcc = 0, fps = 60, uiTick = 0;
 function loop(now) {
   requestAnimationFrame(loop);
+  if (ren) { last = now; return; }                                        // a video is rendering frame by frame: it drives the scene
   const dt = clamp((now - last) / 1000, 0.001, 0.05); last = now;
   if (BACKDROP && reduceMotion && plate.time > 2.5) S.paused = true;       // let the grains settle, then hold the frame
   if (!S.paused) { analyse(dt); if (BACKDROP) fakeSend(dt); step(dt); tickEvolve(dt); }
