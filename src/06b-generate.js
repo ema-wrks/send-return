@@ -228,15 +228,16 @@ function smoothHint(o) {              // what smoothing will actually do at this
   if (!GL_OK) return '';
   const fx = S.recMode !== 1 && frameExactOK(), vid = fx ? ' · video frame-exact, ' + videoFps(o) + ' fps' : ' · video live';
   if (!S.ss) return vid;
-  const k = ssFactor(o), kv = ssFactor(o, !fx);
+  const k = ssFactor(o), kv = fx ? videoSS(o) : ssFactor(o, true);
   return smoothPart(o, k, kv) + vid;
 }
 function smoothPart(o, k, kv) {
   if (k > 1 && kv === k) return ' · smoothed ' + k + '× (png + video)';
   return (k > 1 ? ' · png smoothed ' + k + '×' : ' · png not smoothed (sprites too large for this GPU)')
-       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K (it is drawn live)' : ', video not smoothed');
+       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K' : ', video not smoothed');
 }
-function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
+function socialHint(o) { if (!SOCIAL(S.ratio)) return ''; return Math.min(o.w, o.h) === 1080 ? ' · instagram ' + (S.ratio === 3 ? 'feed' : 'reels / stories') + ' size' : ' · instagram resizes this: pick 1080'; }
+function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + socialHint(o) + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 // Supersampling: render at 2x the size, then average down. Fine detail (grain, particles, thin film) gets properly anti-aliased, so when another
@@ -335,7 +336,7 @@ function loadOverlayFile(f) {
 (function buildFrame() {
   const f = $('frame-ui');
   const t = document.createElement('div'); t.className = 'section-title'; t.textContent = 'frame'; f.appendChild(t);
-  ratioChips = makeChips(f, RATIOS.map(r => r.n), () => S.ratio, (i) => { if (rec) return; S.ratio = i; resize(true); clearTargets(); updateExportHint(); scatterGrains(); });
+  ratioChips = makeChips(f, RATIOS.map(r => r.n), () => S.ratio, (i) => { if (rec) return; S.ratio = i; if (SOCIAL(i) && S.outRes !== 1) { S.outRes = 1; resChips.sync(); } resize(true); clearTargets(); updateExportHint(); scatterGrains(); });
   resChips = makeChips($('res-chips'), OUTRES.map(r => r.n), () => S.outRes, (i) => { S.outRes = i; updateExportHint(); });
   { // recording length: manual, or a timed take that saves itself
     const host = document.createElement('div'); host.className = 'chips'; host.style.marginTop = '8px';

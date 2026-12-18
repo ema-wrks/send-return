@@ -7,7 +7,9 @@
    Where the browser has no WebCodecs (or the source is the mic, which only exists live) the live recorder above is used instead. */
 let ren = null;                                                         // the render in progress
 function frameExactOK() { return typeof VideoEncoder === 'function' && typeof VideoFrame === 'function'; }
-function videoFps(o) { return o.w * o.h > 2.6e6 ? 30 : 60; }             // 4K is written at 30 fps (the scene still moves on the 60 Hz clock)
+/* The render's smoothing: 1.5x up to ~1080p (it looks the same as 2x there and takes ~40% less time), none at 4K (its pixels are fine already) */
+function videoSS(o) { return o.w * o.h > 2.2e6 ? 1 : Math.min(ssFactor(o), 1.5); }
+function videoFps(o) { return SOCIAL(S.ratio) || o.w * o.h > 2.6e6 ? 30 : 60; }   // social formats: instagram plays 30, and it renders in half the time             // 4K is written at 30 fps (the scene still moves on the 60 Hz clock)
 
 /* -- the track, analysed offline: the same numbers an AnalyserNode (fftSize 2048, smoothing 0.25, -100..-30 dB) gives at that moment -- */
 const OFFN = 2048, offWin = new Float64Array(OFFN), offRe = new Float64Array(OFFN), offIm = new Float64Array(OFFN), offSm = new Float64Array(OFFN / 2);
@@ -252,8 +254,6 @@ async function pickAudioCodec(cont) {
 }
 
 const vxYield = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
-// one screen refresh; a hidden tab never paints, so it only yields there and keeps rendering
-const vxPaint = () => document.hidden ? vxYield() : new Promise(r => { let done = false; const go = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(go); setTimeout(go, 50); });
 async function renderVideo() {
   const btn = $('btn-rec'), file = AU.mode === 'file' && AU.buf;
   recPrevOut = outOverride;
@@ -264,13 +264,15 @@ async function renderVideo() {
   const lenSet = REC_LENS[S.recLen || 0].s, len = lenSet || (file && !AU.loop ? dur - t0 : Infinity);   // manual: to the end of the track, or until stopped
   ren = { stop: false, err: null }; rec = ren;                           // rec: the ratio, length and codec stay locked while it renders
   btn.textContent = 'starting…'; btn.classList.add('rec');
-  const renNote = $('ren-note'); renNote.textContent = file ? 'rendering the video offline · the music is paused until it is done · the preview runs at render speed, the saved file plays smooth with sound' : 'rendering the video offline · the preview runs at render speed, the saved file plays smooth'; renNote.classList.add('show');
+  const renNote = $('ren-note'), why = file ? 'the music is paused until it is done · the saved file plays smooth with sound' : 'the saved file plays smooth';
+  const progress = (txt) => { renNote.textContent = txt + ' · ' + why; };
+  progress('rendering the video'); renNote.classList.add('show'); canvas.style.visibility = 'hidden';   // nothing to watch: the screen does not redraw the frames while they render
   let venc = null, sink = null, name = '', frames = 0;
   const tidy = () => {
     if (venc && venc.state !== 'closed') try { venc.close(); } catch (_) {}
     AU.off = null; beatReset(); ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets();
     if (file) { AU.pos = t0; if (wasPlaying) startAt(t0); syncPlayBtn(); }
-    renNote.classList.remove('show');
+    renNote.classList.remove('show'); canvas.style.visibility = '';
     ren = null; rec = null; btn.classList.remove('rec'); syncRecBtn();
   };
   try {
@@ -282,7 +284,7 @@ async function renderVideo() {
     if (S.recCodec !== 1 && vc.cont !== 'mp4') toast('this browser cannot encode h.264: rendering webm');
     if (file && wasPlaying) pausePlayback();
     outOverride = tgt; resize(true);
-    const k = ssFactor(tgt);                                             // the still's smoothing, at any size: time is no object here
+    const k = videoSS(tgt);
     name = 'send-return_' + RATIOS[S.ratio].n.replace(':', 'x') + '_' + tgt.w + 'x' + tgt.h + (lenSet ? '_' + lenSet + 's' : '') + '_' + stamp() + '.' + vc.cont;
     let audio = null;
     if (file) {
@@ -309,25 +311,26 @@ async function renderVideo() {
     AU.off = { t: t0, playing: false }; beatReset(); offSm.fill(0);
     if (file && !AU.td) ensureAudio();
     const step60 = 1 / 60, tStart = performance.now(), total = isFinite(len) ? Math.round(len * fps) : Infinity;
-    let lastUI = 0, lastPaint = 0;
+    let lastUI = 0;
     for (let i = 0; i < total && !ren.stop && !ren.err; i++) {
       for (let s = 0; s < sub; s++) {
         const tt = t0 + (i * sub + s) * step60;
         AU.off.t = tt; AU.off.playing = !!file && (AU.loop || tt < dur);
         if (AU.off.playing) offlineSpectrum(tt);
         if (!S.paused) { analyse(step60); if (BACKDROP) fakeSend(step60); step(step60); tickEvolve(step60); }
-        ssK = s === sub - 1 ? k : 1;                                     // only the frame that is written is drawn smoothed
-        renderFrame(step60);
+        const last = s === sub - 1;
+        ssK = last ? k : 1;                                              // only the frame that is written is drawn smoothed
+        renderFrame(step60, undefined, !last && V.trails < 0.005 && !(V.fMelt > 0) && !(V.fZoom > 0));   // a frame between written ones only moves the particles, unless trails carry it into the next
       }
       const vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); frames = i + 1;
       while (venc.encodeQueueSize > 3 && !ren.err) await dequeued();
-      let now = performance.now();
-      if (now - lastPaint > 30) { await vxPaint(); lastPaint = now = performance.now(); }   // let the screen show the frames as they come, not in bursts
+      const now = performance.now();
       if (now - lastUI > 200) {
         lastUI = now; const done = frames / fps, el = (now - tStart) / 1000;
         btn.textContent = isFinite(total) ? 'rendering ' + Math.floor(frames / total * 100) + '% · ' + recLabel(Math.max(0, (total - frames) / fps * el / done)) + ' left · stop'
                                           : 'rendering ' + recLabel(done) + ' · stop & save';
+        progress(isFinite(total) ? 'rendering the video · ' + Math.floor(frames / total * 100) + '% · ' + recLabel(Math.max(0, (total - frames) / fps * el / done)) + ' left' : 'rendering the video · ' + recLabel(done));
         await vxYield();
       }
     }

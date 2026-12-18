@@ -125,7 +125,7 @@
   .row2 > * { flex:1; }
   .toast { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); z-index:200; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:#ccc; background:#050505; border:1px solid #1e1e1e; border-radius:999px; padding:8px 16px; opacity:0; transition:opacity .25s; pointer-events:none; }
   .toast.show { opacity:1; }
-  #ren-note { bottom:auto; top:20px; max-width:90vw; text-align:center; white-space:normal; line-height:1.6; }
+  #ren-note { bottom:auto; top:50%; transform:translate(-50%,-50%); max-width:90vw; text-align:center; white-space:normal; line-height:1.6; }
 
   @media (max-width:1024px) {
     #panel { left:50%; right:auto; top:auto; bottom:64px; transform:translateX(-50%); width:min(316px,calc(100% - 24px)); max-height:calc(100vh - 140px); }
@@ -399,6 +399,8 @@ const DENSITY = [{n:'64k',s:256},{n:'147k',s:384},{n:'262k',s:512},{n:'590k',s:7
 const COLMODES = ['field','distance','position','solid'];
 const SCALES = [{n:'1×',v:1},{n:'¾',v:0.75},{n:'½',v:0.5}];
 const RATIOS = [{n:'16:9',w:16,h:9},{n:'9:16',w:9,h:16},{n:'1:1',w:1,h:1},{n:'4:5',w:4,h:5}];
+/* 4:5 and 9:16 are the social formats (instagram feed, reels and stories): picking one sets 1080, and their video is 30 fps */
+const SOCIAL = (r) => r === 1 || r === 3;
 const OUTRES = [{n:'screen',v:0},{n:'1080',v:1080},{n:'2160 · 4K',v:2160}];   // short side in px
 
 const P = {};   // base values (what the sliders show)
@@ -1972,7 +1974,7 @@ function renderSceneSS(sc) {
 }
 function freeSS() { freeTarget(ssTile); ssTile = null; }
 
-function renderFrame(dt, snapPal) {
+function renderFrame(dt, snapPal, simOnly) {   // simOnly: advance the particles and clocks, draw nothing (a video frame that is not written)
   const mat = MATS[S.mat], isP = mat.kind === 'p';
   const simOn = isP;
   updatePalette(dt, snapPal);
@@ -2008,6 +2010,7 @@ function renderFrame(dt, snapPal) {
     gl.disable(gl.BLEND); drawFull();
     simCur = 1 - simCur;
   }
+  if (simOnly) { const fdt = Math.min(dt, 0.05); fxClock.liq += fdt * V.fLiqSpeed; fxClock.col += fdt * V.fPsySpeed; fxClock.t += fdt; return; }
 
   // 2. scene: the plate, then the liquid-metal pool, then the particles. A supersampled export (ssK > 1) draws them at ssK x the output in
   // tiles and filters each tile down into FBO.scene (renderSceneSS); trails, bloom and the finishing filters then run at the output size
@@ -2460,7 +2463,9 @@ async function startLiveRecord() {                                     // the li
    Where the browser has no WebCodecs (or the source is the mic, which only exists live) the live recorder above is used instead. */
 let ren = null;                                                         // the render in progress
 function frameExactOK() { return typeof VideoEncoder === 'function' && typeof VideoFrame === 'function'; }
-function videoFps(o) { return o.w * o.h > 2.6e6 ? 30 : 60; }             // 4K is written at 30 fps (the scene still moves on the 60 Hz clock)
+/* The render's smoothing: 1.5x up to ~1080p (it looks the same as 2x there and takes ~40% less time), none at 4K (its pixels are fine already) */
+function videoSS(o) { return o.w * o.h > 2.2e6 ? 1 : Math.min(ssFactor(o), 1.5); }
+function videoFps(o) { return SOCIAL(S.ratio) || o.w * o.h > 2.6e6 ? 30 : 60; }   // social formats: instagram plays 30, and it renders in half the time             // 4K is written at 30 fps (the scene still moves on the 60 Hz clock)
 
 /* -- the track, analysed offline: the same numbers an AnalyserNode (fftSize 2048, smoothing 0.25, -100..-30 dB) gives at that moment -- */
 const OFFN = 2048, offWin = new Float64Array(OFFN), offRe = new Float64Array(OFFN), offIm = new Float64Array(OFFN), offSm = new Float64Array(OFFN / 2);
@@ -2705,8 +2710,6 @@ async function pickAudioCodec(cont) {
 }
 
 const vxYield = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
-// one screen refresh; a hidden tab never paints, so it only yields there and keeps rendering
-const vxPaint = () => document.hidden ? vxYield() : new Promise(r => { let done = false; const go = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(go); setTimeout(go, 50); });
 async function renderVideo() {
   const btn = $('btn-rec'), file = AU.mode === 'file' && AU.buf;
   recPrevOut = outOverride;
@@ -2717,13 +2720,15 @@ async function renderVideo() {
   const lenSet = REC_LENS[S.recLen || 0].s, len = lenSet || (file && !AU.loop ? dur - t0 : Infinity);   // manual: to the end of the track, or until stopped
   ren = { stop: false, err: null }; rec = ren;                           // rec: the ratio, length and codec stay locked while it renders
   btn.textContent = 'starting…'; btn.classList.add('rec');
-  const renNote = $('ren-note'); renNote.textContent = file ? 'rendering the video offline · the music is paused until it is done · the preview runs at render speed, the saved file plays smooth with sound' : 'rendering the video offline · the preview runs at render speed, the saved file plays smooth'; renNote.classList.add('show');
+  const renNote = $('ren-note'), why = file ? 'the music is paused until it is done · the saved file plays smooth with sound' : 'the saved file plays smooth';
+  const progress = (txt) => { renNote.textContent = txt + ' · ' + why; };
+  progress('rendering the video'); renNote.classList.add('show'); canvas.style.visibility = 'hidden';   // nothing to watch: the screen does not redraw the frames while they render
   let venc = null, sink = null, name = '', frames = 0;
   const tidy = () => {
     if (venc && venc.state !== 'closed') try { venc.close(); } catch (_) {}
     AU.off = null; beatReset(); ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets();
     if (file) { AU.pos = t0; if (wasPlaying) startAt(t0); syncPlayBtn(); }
-    renNote.classList.remove('show');
+    renNote.classList.remove('show'); canvas.style.visibility = '';
     ren = null; rec = null; btn.classList.remove('rec'); syncRecBtn();
   };
   try {
@@ -2735,7 +2740,7 @@ async function renderVideo() {
     if (S.recCodec !== 1 && vc.cont !== 'mp4') toast('this browser cannot encode h.264: rendering webm');
     if (file && wasPlaying) pausePlayback();
     outOverride = tgt; resize(true);
-    const k = ssFactor(tgt);                                             // the still's smoothing, at any size: time is no object here
+    const k = videoSS(tgt);
     name = 'send-return_' + RATIOS[S.ratio].n.replace(':', 'x') + '_' + tgt.w + 'x' + tgt.h + (lenSet ? '_' + lenSet + 's' : '') + '_' + stamp() + '.' + vc.cont;
     let audio = null;
     if (file) {
@@ -2762,25 +2767,26 @@ async function renderVideo() {
     AU.off = { t: t0, playing: false }; beatReset(); offSm.fill(0);
     if (file && !AU.td) ensureAudio();
     const step60 = 1 / 60, tStart = performance.now(), total = isFinite(len) ? Math.round(len * fps) : Infinity;
-    let lastUI = 0, lastPaint = 0;
+    let lastUI = 0;
     for (let i = 0; i < total && !ren.stop && !ren.err; i++) {
       for (let s = 0; s < sub; s++) {
         const tt = t0 + (i * sub + s) * step60;
         AU.off.t = tt; AU.off.playing = !!file && (AU.loop || tt < dur);
         if (AU.off.playing) offlineSpectrum(tt);
         if (!S.paused) { analyse(step60); if (BACKDROP) fakeSend(step60); step(step60); tickEvolve(step60); }
-        ssK = s === sub - 1 ? k : 1;                                     // only the frame that is written is drawn smoothed
-        renderFrame(step60);
+        const last = s === sub - 1;
+        ssK = last ? k : 1;                                              // only the frame that is written is drawn smoothed
+        renderFrame(step60, undefined, !last && V.trails < 0.005 && !(V.fMelt > 0) && !(V.fZoom > 0));   // a frame between written ones only moves the particles, unless trails carry it into the next
       }
       const vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); frames = i + 1;
       while (venc.encodeQueueSize > 3 && !ren.err) await dequeued();
-      let now = performance.now();
-      if (now - lastPaint > 30) { await vxPaint(); lastPaint = now = performance.now(); }   // let the screen show the frames as they come, not in bursts
+      const now = performance.now();
       if (now - lastUI > 200) {
         lastUI = now; const done = frames / fps, el = (now - tStart) / 1000;
         btn.textContent = isFinite(total) ? 'rendering ' + Math.floor(frames / total * 100) + '% · ' + recLabel(Math.max(0, (total - frames) / fps * el / done)) + ' left · stop'
                                           : 'rendering ' + recLabel(done) + ' · stop & save';
+        progress(isFinite(total) ? 'rendering the video · ' + Math.floor(frames / total * 100) + '% · ' + recLabel(Math.max(0, (total - frames) / fps * el / done)) + ' left' : 'rendering the video · ' + recLabel(done));
         await vxYield();
       }
     }
@@ -3371,15 +3377,16 @@ function smoothHint(o) {              // what smoothing will actually do at this
   if (!GL_OK) return '';
   const fx = S.recMode !== 1 && frameExactOK(), vid = fx ? ' · video frame-exact, ' + videoFps(o) + ' fps' : ' · video live';
   if (!S.ss) return vid;
-  const k = ssFactor(o), kv = ssFactor(o, !fx);
+  const k = ssFactor(o), kv = fx ? videoSS(o) : ssFactor(o, true);
   return smoothPart(o, k, kv) + vid;
 }
 function smoothPart(o, k, kv) {
   if (k > 1 && kv === k) return ' · smoothed ' + k + '× (png + video)';
   return (k > 1 ? ' · png smoothed ' + k + '×' : ' · png not smoothed (sprites too large for this GPU)')
-       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K (it is drawn live)' : ', video not smoothed');
+       + (kv > 1 ? ', video ' + kv + '×' : o.w * o.h > 2.2e6 ? ', video not smoothed at 4K' : ', video not smoothed');
 }
-function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
+function socialHint(o) { if (!SOCIAL(S.ratio)) return ''; return Math.min(o.w, o.h) === 1080 ? ' · instagram ' + (S.ratio === 3 ? 'feed' : 'reels / stories') + ' size' : ' · instagram resizes this: pick 1080'; }
+function updateExportHint() { const o = pxFor(S.ratio, OUTRES[S.outRes].v); $('export-hint').textContent = RATIOS[S.ratio].n + ' · ' + o.w + ' × ' + o.h + ' px' + socialHint(o) + smoothHint(o) + (S.overlay && overlays[S.ratio] ? ' · overlay on' : ''); syncOverlayUI(); }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.style.display = 'none'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 300000); }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 // Supersampling: render at 2x the size, then average down. Fine detail (grain, particles, thin film) gets properly anti-aliased, so when another
@@ -3478,7 +3485,7 @@ function loadOverlayFile(f) {
 (function buildFrame() {
   const f = $('frame-ui');
   const t = document.createElement('div'); t.className = 'section-title'; t.textContent = 'frame'; f.appendChild(t);
-  ratioChips = makeChips(f, RATIOS.map(r => r.n), () => S.ratio, (i) => { if (rec) return; S.ratio = i; resize(true); clearTargets(); updateExportHint(); scatterGrains(); });
+  ratioChips = makeChips(f, RATIOS.map(r => r.n), () => S.ratio, (i) => { if (rec) return; S.ratio = i; if (SOCIAL(i) && S.outRes !== 1) { S.outRes = 1; resChips.sync(); } resize(true); clearTargets(); updateExportHint(); scatterGrains(); });
   resChips = makeChips($('res-chips'), OUTRES.map(r => r.n), () => S.outRes, (i) => { S.outRes = i; updateExportHint(); });
   { // recording length: manual, or a timed take that saves itself
     const host = document.createElement('div'); host.className = 'chips'; host.style.marginTop = '8px';

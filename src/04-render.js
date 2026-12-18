@@ -313,7 +313,7 @@ function renderSceneSS(sc) {
 }
 function freeSS() { freeTarget(ssTile); ssTile = null; }
 
-function renderFrame(dt, snapPal) {
+function renderFrame(dt, snapPal, simOnly) {   // simOnly: advance the particles and clocks, draw nothing (a video frame that is not written)
   const mat = MATS[S.mat], isP = mat.kind === 'p';
   const simOn = isP;
   updatePalette(dt, snapPal);
@@ -349,6 +349,7 @@ function renderFrame(dt, snapPal) {
     gl.disable(gl.BLEND); drawFull();
     simCur = 1 - simCur;
   }
+  if (simOnly) { const fdt = Math.min(dt, 0.05); fxClock.liq += fdt * V.fLiqSpeed; fxClock.col += fdt * V.fPsySpeed; fxClock.t += fdt; return; }
 
   // 2. scene: the plate, then the liquid-metal pool, then the particles. A supersampled export (ssK > 1) draws them at ssK x the output in
   // tiles and filters each tile down into FBO.scene (renderSceneSS); trails, bloom and the finishing filters then run at the output size

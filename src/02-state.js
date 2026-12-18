@@ -159,6 +159,8 @@ const DENSITY = [{n:'64k',s:256},{n:'147k',s:384},{n:'262k',s:512},{n:'590k',s:7
 const COLMODES = ['field','distance','position','solid'];
 const SCALES = [{n:'1×',v:1},{n:'¾',v:0.75},{n:'½',v:0.5}];
 const RATIOS = [{n:'16:9',w:16,h:9},{n:'9:16',w:9,h:16},{n:'1:1',w:1,h:1},{n:'4:5',w:4,h:5}];
+/* 4:5 and 9:16 are the social formats (instagram feed, reels and stories): picking one sets 1080, and their video is 30 fps */
+const SOCIAL = (r) => r === 1 || r === 3;
 const OUTRES = [{n:'screen',v:0},{n:'1080',v:1080},{n:'2160 · 4K',v:2160}];   // short side in px
 
 const P = {};   // base values (what the sliders show)
