@@ -125,6 +125,7 @@
   .row2 > * { flex:1; }
   .toast { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); z-index:200; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:#ccc; background:#050505; border:1px solid #1e1e1e; border-radius:999px; padding:8px 16px; opacity:0; transition:opacity .25s; pointer-events:none; }
   .toast.show { opacity:1; }
+  #ren-note { bottom:auto; top:20px; max-width:90vw; text-align:center; white-space:normal; line-height:1.6; }
 
   @media (max-width:1024px) {
     #panel { left:50%; right:auto; top:auto; bottom:64px; transform:translateX(-50%); width:min(316px,calc(100% - 24px)); max-height:calc(100vh - 140px); }
@@ -228,6 +229,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="toast" id="ren-note"></div>
 <div id="color-picker" class="am-color-picker">
   <div id="cp-sv-wrap" class="am-cp-sv-wrap"><canvas id="cp-sv-canvas" class="am-cp-sv-canvas" width="180" height="140"></canvas><div id="cp-sv-cursor" class="am-cp-sv-cursor"></div></div>
   <input type="range" id="cp-hue" class="am-cp-hue" min="0" max="360" value="0" />
@@ -2703,6 +2705,8 @@ async function pickAudioCodec(cont) {
 }
 
 const vxYield = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+// one screen refresh; a hidden tab never paints, so it only yields there and keeps rendering
+const vxPaint = () => document.hidden ? vxYield() : new Promise(r => { let done = false; const go = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(go); setTimeout(go, 50); });
 async function renderVideo() {
   const btn = $('btn-rec'), file = AU.mode === 'file' && AU.buf;
   recPrevOut = outOverride;
@@ -2713,11 +2717,13 @@ async function renderVideo() {
   const lenSet = REC_LENS[S.recLen || 0].s, len = lenSet || (file && !AU.loop ? dur - t0 : Infinity);   // manual: to the end of the track, or until stopped
   ren = { stop: false, err: null }; rec = ren;                           // rec: the ratio, length and codec stay locked while it renders
   btn.textContent = 'starting…'; btn.classList.add('rec');
+  const renNote = $('ren-note'); renNote.textContent = file ? 'rendering the video offline · the music is paused until it is done · the preview runs at render speed, the saved file plays smooth with sound' : 'rendering the video offline · the preview runs at render speed, the saved file plays smooth'; renNote.classList.add('show');
   let venc = null, sink = null, name = '', frames = 0;
   const tidy = () => {
     if (venc && venc.state !== 'closed') try { venc.close(); } catch (_) {}
     AU.off = null; beatReset(); ssK = 1; freeSS(); outOverride = recPrevOut; resize(true); clearTargets();
     if (file) { AU.pos = t0; if (wasPlaying) startAt(t0); syncPlayBtn(); }
+    renNote.classList.remove('show');
     ren = null; rec = null; btn.classList.remove('rec'); syncRecBtn();
   };
   try {
@@ -2756,7 +2762,7 @@ async function renderVideo() {
     AU.off = { t: t0, playing: false }; beatReset(); offSm.fill(0);
     if (file && !AU.td) ensureAudio();
     const step60 = 1 / 60, tStart = performance.now(), total = isFinite(len) ? Math.round(len * fps) : Infinity;
-    let lastUI = 0;
+    let lastUI = 0, lastPaint = 0;
     for (let i = 0; i < total && !ren.stop && !ren.err; i++) {
       for (let s = 0; s < sub; s++) {
         const tt = t0 + (i * sub + s) * step60;
@@ -2769,7 +2775,8 @@ async function renderVideo() {
       const vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); vf.close(); frames = i + 1;
       while (venc.encodeQueueSize > 3 && !ren.err) await dequeued();
-      const now = performance.now();
+      let now = performance.now();
+      if (now - lastPaint > 30) { await vxPaint(); lastPaint = now = performance.now(); }   // let the screen show the frames as they come, not in bursts
       if (now - lastUI > 200) {
         lastUI = now; const done = frames / fps, el = (now - tStart) / 1000;
         btn.textContent = isFinite(total) ? 'rendering ' + Math.floor(frames / total * 100) + '% · ' + recLabel(Math.max(0, (total - frames) / fps * el / done)) + ' left · stop'

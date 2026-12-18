@@ -125,6 +125,7 @@
   .row2 > * { flex:1; }
   .toast { position:fixed; left:50%; bottom:64px; transform:translateX(-50%); z-index:200; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:#ccc; background:#050505; border:1px solid #1e1e1e; border-radius:999px; padding:8px 16px; opacity:0; transition:opacity .25s; pointer-events:none; }
   .toast.show { opacity:1; }
+  #ren-note { bottom:auto; top:20px; max-width:90vw; text-align:center; white-space:normal; line-height:1.6; }
 
   @media (max-width:1024px) {
     #panel { left:50%; right:auto; top:auto; bottom:64px; transform:translateX(-50%); width:min(316px,calc(100% - 24px)); max-height:calc(100vh - 140px); }
@@ -228,6 +229,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="toast" id="ren-note"></div>
 <div id="color-picker" class="am-color-picker">
   <div id="cp-sv-wrap" class="am-cp-sv-wrap"><canvas id="cp-sv-canvas" class="am-cp-sv-canvas" width="180" height="140"></canvas><div id="cp-sv-cursor" class="am-cp-sv-cursor"></div></div>
   <input type="range" id="cp-hue" class="am-cp-hue" min="0" max="360" value="0" />
